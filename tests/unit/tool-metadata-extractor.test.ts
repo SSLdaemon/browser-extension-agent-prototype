@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   extractToolsMetadata,
+  extractToolsMetadataFromDefinitions,
   getToolMetadata,
   validateToolArguments,
 } from '../../utils/tool-metadata-extractor';
+import type { ToolMetadata } from '../../utils/types';
 
 describe('Tool Metadata Extractor', () => {
   describe('extractToolsMetadata', () => {
@@ -35,6 +37,35 @@ describe('Tool Metadata Extractor', () => {
       expect(toolNames).toContain('summary');
       expect(toolNames).toContain('click');
       expect(toolNames).toContain('type');
+      expect(toolNames).toContain('select');
+      expect(toolNames).toContain('formMap');
+      expect(toolNames).toContain('getResponsePage');
+    });
+
+    it('extracts select and formMap metadata from explicit definitions', () => {
+      const metadata = extractToolsMetadata();
+      const selectTool = metadata.find((tool) => tool.name === 'select');
+      const formMapTool = metadata.find((tool) => tool.name === 'formMap');
+
+      expect(selectTool).toBeDefined();
+      expect(selectTool?.parameters.map((parameter) => parameter.name)).toEqual(
+        expect.arrayContaining(['selector', 'value', 'label', 'options']),
+      );
+      expect(
+        selectTool?.parameters.find((parameter) => parameter.name === 'selector'),
+      ).toMatchObject({
+        type: 'string',
+        required: true,
+      });
+
+      expect(formMapTool).toBeDefined();
+      expect(formMapTool?.parameters).toEqual([
+        expect.objectContaining({
+          name: 'selector',
+          type: 'string',
+          required: false,
+        }),
+      ]);
     });
 
     it('should extract parameter information correctly', () => {
@@ -79,6 +110,42 @@ describe('Tool Metadata Extractor', () => {
         expect(limitParam).toBeDefined();
         expect(limitParam?.type).toBe('number');
       }
+    });
+
+    it('uses explicit UI metadata without reading private Zod internals', () => {
+      const explicitMetadata: Record<string, ToolMetadata> = {
+        unstable: {
+          name: 'unstable',
+          description: 'Explicit metadata for a schema with incompatible internals',
+          parameters: [
+            {
+              name: 'query',
+              type: 'string',
+              required: true,
+              description: 'Search query',
+            },
+          ],
+        },
+      };
+
+      const schemaWithIncompatibleInternals = {};
+      Object.defineProperty(schemaWithIncompatibleInternals, '_def', {
+        get() {
+          throw new Error('private Zod internals were accessed');
+        },
+      });
+
+      const metadata = extractToolsMetadataFromDefinitions(
+        {
+          unstable: {
+            description: 'Tool schema should not be inspected when explicit metadata exists',
+            inputSchema: schemaWithIncompatibleInternals,
+          },
+        },
+        explicitMetadata,
+      );
+
+      expect(metadata).toEqual([explicitMetadata.unstable]);
     });
   });
 
@@ -137,6 +204,15 @@ describe('Tool Metadata Extractor', () => {
       });
       expect(result.valid).toBe(true);
       expect(result.errors).toHaveLength(0);
+    });
+
+    it('should require a selector for type tool calls', () => {
+      const result = validateToolArguments('type', {
+        text: 'hello',
+      });
+
+      expect(result.valid).toBe(false);
+      expect(result.errors.length).toBeGreaterThan(0);
     });
   });
 });

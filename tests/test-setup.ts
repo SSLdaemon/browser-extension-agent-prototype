@@ -10,8 +10,12 @@ vi.mock('webextension-polyfill', () => ({
     },
     storage: {
       local: {
-        get: vi.fn(),
+        get: vi.fn().mockResolvedValue({}),
         set: vi.fn(),
+      },
+      onChanged: {
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
       },
     },
   },
@@ -20,6 +24,7 @@ vi.mock('webextension-polyfill', () => ({
 // Mock settings manager if needed
 vi.mock('~/utils/settings-manager', () => ({
   settingsManager: {
+    getSettings: vi.fn().mockResolvedValue({ truncationLimit: 5000 }),
     getGlobalTruncationLimit: vi.fn().mockReturnValue(5000),
   },
 }));

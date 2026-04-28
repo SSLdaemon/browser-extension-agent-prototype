@@ -1,0 +1,159 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Deps: Install",
+      "type": "shell",
+      "command": "npx",
+      "args": ["--yes", "pnpm@10.12.4", "install", "--frozen-lockfile"],
+      "problemMatcher": [],
+      "presentation": {
+        "clear": true,
+        "panel": "dedicated",
+        "reveal": "always"
+      }
+    },
+    {
+      "label": "WXT: Dev Chromium Managed",
+      "type": "shell",
+      "command": "npx",
+      "args": ["--yes", "pnpm@10.12.4", "dev:chrome"],
+      "problemMatcher": [],
+      "presentation": {
+        "clear": true,
+        "panel": "dedicated",
+        "reveal": "always"
+      },
+      "runOptions": {
+        "instanceLimit": 1
+      }
+    },
+    {
+      "label": "Stable: WXT Dev Server",
+      "type": "shell",
+      "command": "npx",
+      "args": ["--yes", "pnpm@10.12.4", "dev:chrome"],
+      "options": {
+        "env": {
+          "WXT_WEB_EXT_DISABLED": "1"
+        }
+      },
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "wxt",
+        "pattern": [
+          {
+            "regexp": "^(.*)$"
+          }
+        ],
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "Started dev server",
+          "endsPattern": "Load \".output/chromium-mv3-dev\" as an unpacked extension manually"
+        }
+      },
+      "presentation": {
+        "clear": true,
+        "panel": "dedicated",
+        "reveal": "always"
+      },
+      "runOptions": {
+        "instanceLimit": 1
+      }
+    },
+    {
+      "label": "Stable: Launch Chromium",
+      "type": "shell",
+      "command": "zsh",
+      "args": ["${workspaceFolder}/scripts/launch-chromium-dev.zsh"],
+      "problemMatcher": [],
+      "presentation": {
+        "clear": true,
+        "panel": "dedicated",
+        "reveal": "always"
+      }
+    },
+    {
+      "label": "Stable: Dev Chromium",
+      "dependsOrder": "sequence",
+      "dependsOn": ["Stable: WXT Dev Server", "Stable: Launch Chromium"],
+      "problemMatcher": []
+    },
+    {
+      "label": "WXT: Build Chrome MV3",
+      "type": "shell",
+      "command": "npx",
+      "args": ["--yes", "pnpm@10.12.4", "build:chrome"],
+      "group": "build",
+      "problemMatcher": [],
+      "presentation": {
+        "clear": true,
+        "panel": "dedicated",
+        "reveal": "always"
+      }
+    },
+    {
+      "label": "Check: TypeScript",
+      "type": "shell",
+      "command": "npx",
+      "args": ["--yes", "pnpm@10.12.4", "typecheck"],
+      "problemMatcher": "$tsc",
+      "presentation": {
+        "clear": true,
+        "panel": "dedicated",
+        "reveal": "always"
+      }
+    },
+    {
+      "label": "Check: Lint",
+      "type": "shell",
+      "command": "npx",
+      "args": ["--yes", "pnpm@10.12.4", "lint"],
+      "problemMatcher": [],
+      "presentation": {
+        "clear": true,
+        "panel": "dedicated",
+        "reveal": "always"
+      }
+    },
+    {
+      "label": "Check: Unit Tests",
+      "type": "shell",
+      "command": "npx",
+      "args": ["--yes", "pnpm@10.12.4", "test:ci"],
+      "problemMatcher": [],
+      "presentation": {
+        "clear": true,
+        "panel": "dedicated",
+        "reveal": "always"
+      }
+    },
+    {
+      "label": "Check: Extension Smoke",
+      "type": "shell",
+      "command": "npx",
+      "args": [
+        "--yes",
+        "pnpm@10.12.4",
+        "exec",
+        "playwright",
+        "test",
+        "tests/e2e/extension.spec.ts"
+      ],
+      "dependsOrder": "sequence",
+      "dependsOn": ["WXT: Build Chrome MV3"],
+      "problemMatcher": [],
+      "presentation": {
+        "clear": true,
+        "panel": "dedicated",
+        "reveal": "always"
+      }
+    },
+    {
+      "label": "Check: All",
+      "dependsOrder": "sequence",
+      "dependsOn": ["Check: TypeScript", "Check: Lint", "Check: Unit Tests"],
+      "problemMatcher": []
+    }
+  ]
+}

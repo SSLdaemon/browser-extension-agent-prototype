@@ -2,7 +2,9 @@ import { defineConfig } from 'wxt';
 
 export default defineConfig({
   webExt: {
+    disabled: process.env.WXT_WEB_EXT_DISABLED === '1',
     firefoxPrefs: { 'datareporting.policy.firstRunURL': '' },
+    chromiumArgs: ['--ozone-platform=x11', '--disable-gpu'],
   },
   vite: () => ({
     base: './',
@@ -16,6 +18,7 @@ export default defineConfig({
     description: 'Create actions for any website using an LLM',
     permissions: ['storage', 'activeTab', 'tabs', ...(browser === 'chrome' ? ['sidePanel'] : [])],
     host_permissions: [
+      '<all_urls>',
       'http://localhost:*/*',
       'https://api.openai.com/*',
       'https://api.anthropic.com/*',

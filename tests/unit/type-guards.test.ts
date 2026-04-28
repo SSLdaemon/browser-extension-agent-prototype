@@ -13,6 +13,7 @@ describe('Type Guards', () => {
         { type: 'CLEAR_TAB_CONVERSATION', payload: { tabId: 123 } },
         { type: 'CAPTURE_SCREENSHOT', payload: null },
         { type: 'TEST_CONNECTION', payload: null },
+        { type: 'GET_TOOL_METADATA', payload: null },
         { type: 'GET_RESPONSE_PAGE', payload: { responseId: 'test', page: 1 } },
       ];
 

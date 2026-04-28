@@ -1,3 +1,4 @@
+import { availableTools } from '~/utils/ai-tools';
 import { backgroundLogger } from '~/utils/debug-logger';
 import { LLMService } from '~/utils/llm-service';
 import { settingsManager } from '~/utils/settings-manager';
@@ -164,6 +165,7 @@ export class ChatManager {
       const onError = async (error: string) => {
         backgroundLogger.error('❌ AI SDK returned error', { error });
 
+        finalContent = error;
         streamingMessage.content = `❌ Error: ${error}`;
         streamingMessage.isStreaming = false;
 
@@ -174,8 +176,6 @@ export class ChatManager {
         } else {
           await settingsManager.updateGlobalHistory(currentConversation);
         }
-
-        finalContent = error;
       };
 
       // Start streaming
@@ -197,6 +197,7 @@ export class ChatManager {
           toolsEnabled: settings.toolsEnabled,
           screenshotToolEnabled: settings.screenshotToolEnabled,
         },
+        tabId,
       );
       const duration = Date.now() - startTime;
       backgroundLogger.info('Chat message operation completed', {
@@ -283,16 +284,7 @@ export class ChatManager {
       supportsStreaming: true,
       supportsTools: true,
       toolsEnabled: true, // Will be determined by settings
-      availableTools: [
-        'screenshot',
-        'find',
-        'extract',
-        'summary',
-        'click',
-        'type',
-        'scroll',
-        'wait',
-      ],
+      availableTools: Object.keys(availableTools),
       provider: 'LLM Service',
     };
   }

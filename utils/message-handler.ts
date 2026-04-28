@@ -4,7 +4,13 @@ import { backgroundLogger } from '~/utils/debug-logger';
 import { createLLMService } from '~/utils/llm-service';
 import { responseManager } from '~/utils/response-manager';
 import { settingsManager } from '~/utils/settings-manager';
-import type { ExtensionSettings, FunctionResponsePayload, MessageToSidebar } from '~/utils/types';
+import { extractToolsMetadata } from '~/utils/tool-metadata-extractor';
+import type {
+  ExecuteFunctionPayload,
+  ExtensionSettings,
+  FunctionResponsePayload,
+  MessageToSidebar,
+} from '~/utils/types';
 import { isExtensionSettings, isMessageFromSidebar } from '~/utils/types';
 
 /**
@@ -71,6 +77,10 @@ export class MessageHandler {
           break;
         case 'TEST_CONNECTION':
           await this.handleTestConnection(sendResponse);
+          break;
+
+        case 'GET_TOOL_METADATA':
+          await this.handleGetToolMetadata(sendResponse);
           break;
 
         case 'EXECUTE_FUNCTION':
@@ -209,7 +219,7 @@ export class MessageHandler {
         return;
       }
 
-      const dataUrl = await browser.tabs.captureVisibleTab();
+      const dataUrl = await browser.tabs.captureVisibleTab(tabs[0].windowId, { format: 'png' });
       sendResponse({
         type: 'FUNCTION_RESPONSE',
         payload: { success: true, dataUrl },
@@ -267,21 +277,46 @@ export class MessageHandler {
     }
   }
 
+  private async handleGetToolMetadata(
+    sendResponse: (response: MessageToSidebar) => void,
+  ): Promise<void> {
+    try {
+      const tools = extractToolsMetadata();
+
+      sendResponse({
+        type: 'TOOL_METADATA_RESPONSE',
+        payload: { tools },
+      });
+    } catch (error) {
+      backgroundLogger.error('Tool metadata retrieval failed', {
+        error: error instanceof Error ? error.message : error,
+      });
+      this.sendErrorResponse(
+        sendResponse,
+        error instanceof Error ? error.message : 'Tool metadata retrieval failed',
+      );
+    }
+  }
+
   private async handleExecuteFunction(
-    payload: { function: string; arguments: Record<string, unknown> },
+    payload: ExecuteFunctionPayload,
     sendResponse: (response: MessageToSidebar) => void,
   ): Promise<void> {
     try {
       backgroundLogger.info('Processing EXECUTE_FUNCTION request', {
         function: payload.function,
         args: payload.arguments,
+        tabId: payload.tabId,
       });
 
-      // Get current active tab
-      const tabs = await browser.tabs.query({ active: true, lastFocusedWindow: true });
-      const activeTab = tabs[0];
+      let targetTabId = payload.tabId;
 
-      if (!activeTab?.id) {
+      if (!targetTabId) {
+        const tabs = await browser.tabs.query({ active: true, lastFocusedWindow: true });
+        targetTabId = tabs[0]?.id;
+      }
+
+      if (!targetTabId) {
         this.sendErrorResponse(sendResponse, 'No active tab found');
         return;
       }
@@ -293,13 +328,13 @@ export class MessageHandler {
         arguments: payload.arguments,
       };
 
-      const result = await browser.tabs.sendMessage(activeTab.id, functionMessage);
+      const result = await browser.tabs.sendMessage(targetTabId, functionMessage);
 
       const response: MessageToSidebar = {
         type: 'FUNCTION_RESPONSE',
         payload: result as FunctionResponsePayload,
       };
-      backgroundLogger.info('Function executed successfully', { result });
+      backgroundLogger.info('Function executed successfully', { result, tabId: targetTabId });
       sendResponse(response);
     } catch (error) {
       backgroundLogger.error('Function execution error', { error });

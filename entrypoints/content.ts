@@ -73,9 +73,20 @@ export default defineContentScript({
                     | undefined,
                 );
                 break;
+              case 'select':
+                result = LLMHelper.select(
+                  validateStringArg(args.selector, 'selector'),
+                  validateOptionalStringArg(args.value, 'value'),
+                  validateOptionalStringArg(args.label, 'label'),
+                  args.options as { index?: number; match?: 'exact' | 'contains' } | undefined,
+                );
+                break;
+              case 'formMap':
+                result = LLMHelper.formMap(validateOptionalStringArg(args.selector, 'selector'));
+                break;
               case 'extract':
                 result = LLMHelper.extract(
-                  validateStringArg(args.selector, 'selector'),
+                  validateOptionalStringArg(args.selector, 'selector'),
                   validateOptionalStringArg(args.property, 'property'),
                 );
                 break;

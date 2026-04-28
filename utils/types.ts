@@ -90,6 +90,7 @@ export interface SaveSettingsPayload {
 export interface ExecuteFunctionPayload {
   function: string;
   arguments: Record<string, unknown>;
+  tabId?: number;
 }
 
 export interface ClearTabConversationPayload {
@@ -136,6 +137,26 @@ export interface ResponsePagePayload {
   };
 }
 
+export interface ParameterDefinition {
+  name: string;
+  type: 'string' | 'number' | 'boolean' | 'enum' | 'object';
+  description?: string;
+  required: boolean;
+  defaultValue?: unknown;
+  enumValues?: string[];
+  properties?: ParameterDefinition[];
+}
+
+export interface ToolMetadata {
+  name: string;
+  description: string;
+  parameters: ParameterDefinition[];
+}
+
+export interface ToolMetadataResponsePayload {
+  tools: ToolMetadata[];
+}
+
 // Discriminated union types for messages
 export type MessageFromSidebar =
   | { type: 'SEND_MESSAGE'; payload: SendMessagePayload }
@@ -145,6 +166,7 @@ export type MessageFromSidebar =
   | { type: 'CLEAR_TAB_CONVERSATION'; payload: ClearTabConversationPayload }
   | { type: 'CAPTURE_SCREENSHOT'; payload: null }
   | { type: 'TEST_CONNECTION'; payload: null }
+  | { type: 'GET_TOOL_METADATA'; payload: null }
   | { type: 'GET_RESPONSE_PAGE'; payload: GetResponsePagePayload };
 
 export type MessageToSidebar =
@@ -153,6 +175,7 @@ export type MessageToSidebar =
   | { type: 'ERROR'; payload: ErrorPayload }
   | { type: 'FUNCTION_RESPONSE'; payload: FunctionResponsePayload }
   | { type: 'TEST_CONNECTION_RESPONSE'; payload: TestConnectionResponsePayload }
+  | { type: 'TOOL_METADATA_RESPONSE'; payload: ToolMetadataResponsePayload }
   | { type: 'RESPONSE_PAGE'; payload: ResponsePagePayload };
 
 export interface ContentScriptFunctionRequest {
@@ -204,7 +227,15 @@ export interface ExtendedToolResultPart {
   errorText?: string;
 }
 
-export type ExtendedPart = ExtendedTextPart | ExtendedToolCallPart | ExtendedToolResultPart;
+export interface ExtendedStepStartPart {
+  type: 'step-start';
+}
+
+export type ExtendedPart =
+  | ExtendedTextPart
+  | ExtendedToolCallPart
+  | ExtendedToolResultPart
+  | ExtendedStepStartPart;
 
 // Updated ExtensionSettings to support both message formats
 export interface ExtensionSettings {
@@ -265,6 +296,7 @@ export function isMessageFromSidebar(message: unknown): message is MessageFromSi
       'CLEAR_TAB_CONVERSATION',
       'CAPTURE_SCREENSHOT',
       'TEST_CONNECTION',
+      'GET_TOOL_METADATA',
       'GET_RESPONSE_PAGE',
     ].includes(msg.type)
   );

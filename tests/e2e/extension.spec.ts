@@ -41,11 +41,11 @@ test.describe('Sidepanel Interface', () => {
     await page.goto(`chrome-extension://${extensionId}/sidepanel.html`);
 
     // Check page loads successfully
-    await expect(page).toHaveTitle('LLM Chat');
+    await expect(page).toHaveTitle('Browser Agent');
 
     // Check main UI elements are present
-    await expect(page.locator('h1')).toContainText('LLM Chat');
-    await expect(page.locator('.welcome-message h3')).toContainText('Welcome to LLM Actions!');
+    await expect(page.locator('h1')).toContainText('Browser Agent');
+    await expect(page.locator('.welcome-message h3')).toContainText('Ready to work in this tab');
     await expect(page.locator('#message-input')).toBeVisible();
     await expect(page.locator('#send-btn')).toBeVisible();
     await expect(page.locator('#settings-btn')).toBeVisible();
@@ -57,7 +57,7 @@ test.describe('Sidepanel Interface', () => {
 
     const settingsBtn = page.locator('#settings-btn');
     await expect(settingsBtn).toBeVisible();
-    await expect(settingsBtn).toHaveAttribute('title', 'Open Settings');
+    await expect(settingsBtn).toHaveAttribute('title', 'Open settings');
 
     // Settings button should be clickable
     await expect(settingsBtn).toBeEnabled();
@@ -69,9 +69,9 @@ test.describe('Sidepanel Interface', () => {
 
     const welcomeMessage = page.locator('.welcome-message');
     await expect(welcomeMessage).toBeVisible();
-    await expect(welcomeMessage.locator('h3')).toContainText('Welcome to LLM Actions!');
+    await expect(welcomeMessage.locator('h3')).toContainText('Ready to work in this tab');
     await expect(welcomeMessage.locator('p').first()).toContainText(
-      'Start a conversation with your configured LLM',
+      'Tell the browser agent what to inspect',
     );
   });
 });
@@ -82,11 +82,11 @@ test.describe('Options Page', () => {
     await page.goto(`chrome-extension://${extensionId}/options.html`);
 
     // Check page loads successfully
-    await expect(page).toHaveTitle('LLM Chat Extension Settings');
+    await expect(page).toHaveTitle('Browser Agent Settings');
 
     // Check main heading
-    await expect(page.locator('h1')).toContainText('LLM Chat Extension Settings');
-    await expect(page.locator('h2').first()).toContainText('LLM Provider Configuration');
+    await expect(page.locator('h1')).toContainText('Browser Agent Settings');
+    await expect(page.locator('h2').first()).toContainText('Provider');
   });
 
   test('should have all form fields', async ({ context, extensionId }) => {
@@ -100,10 +100,10 @@ test.describe('Options Page', () => {
     await expect(page.locator('#api-key-input')).toBeVisible();
 
     // Check labels
-    await expect(page.locator('label[for="provider-select"]')).toContainText('Provider:');
-    await expect(page.locator('label[for="endpoint-input"]')).toContainText('API Endpoint:');
-    await expect(page.locator('label[for="model-input"]')).toContainText('Model:');
-    await expect(page.locator('label[for="api-key-input"]')).toContainText('API Key:');
+    await expect(page.locator('label[for="provider-select"]')).toContainText('Provider');
+    await expect(page.locator('label[for="endpoint-input"]')).toContainText('API endpoint');
+    await expect(page.locator('label[for="model-input"]')).toContainText('Model');
+    await expect(page.locator('label[for="api-key-input"]')).toContainText('API key');
   });
 
   test('should have action buttons', async ({ context, extensionId }) => {
@@ -141,6 +141,24 @@ test.describe('Options Page', () => {
     await expect(historySection.locator('p')).toContainText(
       'Your chat history is stored locally in the browser',
     );
+  });
+
+  test('should explain screenshot vision support for the configured endpoint', async ({
+    context,
+    extensionId,
+  }) => {
+    const page = await context.newPage();
+    await page.goto(`chrome-extension://${extensionId}/options.html`);
+
+    const endpointInput = page.locator('#endpoint-input');
+    const supportStatus = page.locator('#screenshot-vision-support');
+
+    await endpointInput.fill('http://localhost:1234/v1/chat/completions');
+    await expect(supportStatus).toBeVisible();
+    await expect(supportStatus).toContainText('Screenshot vision depends on provider');
+
+    await endpointInput.fill('https://api.openai.com/v1/chat/completions');
+    await expect(supportStatus).toContainText('Native screenshot vision support');
   });
 });
 

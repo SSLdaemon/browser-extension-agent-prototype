@@ -1,95 +1,254 @@
 # Browser LLM Action Extension
 
-**Fair warning: this is currently an early prototype and it's not published as a properly built extension yet, but I'm sharing this early build as it's already working as a proof-of-concept when running in development. Chrome only for now.**
+A Chrome extension for giving an AI agent practical control of the current browser tab: read the page, inspect visible state, fill forms, click ordinary controls, and stop before irreversible user-authority actions such as final submit, payment, checkout, or application submission.
 
-**Security notice: There's currently no specific prompt injection attack mitigation implemented. The extension doesn't automatically read all content of websites, only in small bits through tool calls. So it starts out with absolutely no information on what you have open and will explore based on your instructions. DO NOT use it in your main browser with logged in sessions, please only test in a separate installation like Chrome Canary. For more information why is this a serious concern, read [Simon Willison's blog post summing up Anthropic's research](https://simonwillison.net/2025/Aug/26/piloting-claude-for-chrome/). Currently the [set of tools](./utils/llm-helper.ts) is intentionally limited and doesn't expose script eval, navigation or network call capabilities, so the main use case targeted is automating some tasks within the same page. Otherwise, at a minimum, this extension would need to implement the two layers of protection from the [CaMel paper](https://simonwillison.net/2025/Apr/11/camel/) – dual LLM architecture with a custom interpreter – plus website based permissions.**
+This project is inspired by the product shape described in XDA's article on Claude in Chrome: the best browser AI experience does not need to replace the browser. It should sit inside the browser the user already uses, understand the page they are looking at, and perform useful agentic tasks without forcing a new workflow.
 
-A cross-browser extension that provides a simple chat interface for LLMs (including local models) to interact with web pages.
+## Origins And Attribution
 
-Real-time demo using qwen/qwen3-coder-30b MLX 6bit running on an M2 Max MBP:
+This project is based on Daniel Demmel's MIT-licensed [browser-llm-script-interaction-extension](https://github.com/daaain/browser-llm-script-interaction-extension). The original project established the WXT extension foundation, Chrome sidepanel chat experience, provider configuration, browser tool bridge, persistent debug logging, and deterministic extension tests that made this prototype possible.
 
-https://github.com/user-attachments/assets/7a584180-e8dd-4c7f-838a-efd051fa2968
+This branch keeps that foundation and extends it toward a more safety-conscious browser-agent prototype. The main additions are first-class dropdown selection, structured form inspection, final-authority action gating, provider capability messaging, improved tool-result rendering, stronger tab-scoped execution tests, broader deterministic Playwright scenarios, and an updated AI SDK v6 tool pipeline.
 
-## Features
+The upstream copyright and MIT license notice are retained in `LICENSE`. If this prototype is published or redistributed, please preserve that notice and describe the work as a derivative browser-agent prototype rather than an entirely original project.
 
-- 🌐 Cross-browser support (Chrome & Firefox (soon))  
-- 💬 Simple chat interface via sidepanel
-- ⚙️ Configurable LLM providers (OpenAI, LM Studio, Custom)
-- 💾 Persistent chat history
-- 🛠️ Javascript tools returning minimal responses to keep context small
+## Current Status
+
+This is an active prototype for Chrome/Chromium. It is not ready for use in a primary logged-in browser profile.
+
+The extension can already:
+
+- Run as a Chrome sidepanel chat interface.
+- Connect to OpenAI, LM Studio, OpenRouter, or custom OpenAI-compatible endpoints.
+- Use browser tools to find elements, extract text, summarize pages, click controls, type into fields, and capture screenshots.
+- Keep conversations scoped per tab.
+- Fill multi-field forms and stop before final submission in the tested workflow.
+- Show tool calls and tool results in the chat UI.
+- Warn when screenshot vision support depends on provider API mode.
+- Run deterministic unit and Playwright E2E tests against the extension.
+
+## Product Direction
+
+The goal is a local-first browser agent that can handle everyday web tasks with the user still in command.
+
+Good target workflows:
+
+- Fill a job, school, housing, grant, or delivery application form from user-provided details.
+- Prepare a shopping cart for review without placing the order.
+- Compare products, flights, appointments, or listings across open pages.
+- Read the current page and answer questions without copy/paste.
+- Use screenshots when page structure alone is not enough.
+- Help a developer or support agent inspect a broken web app and report what is happening.
+
+Authority rule: the agent may prepare, draft, fill, search, compare, and navigate. The user approves final actions.
+
+## Safety Model
+
+Do not use this extension in a primary browser profile with sensitive logged-in sessions yet.
+
+Browser agents are exposed to prompt injection from web pages. A malicious page can try to instruct the model to ignore the user, leak data, or click something unsafe. This project currently reduces risk by keeping the tool set narrow and by requiring user approval before final irreversible actions, but it does not yet implement a complete prompt-injection defense.
+
+The current prototype requests broad page access so the sidepanel can inspect and automate arbitrary current tabs during development. That should move to origin-scoped permission prompts or optional host permissions before public release.
+
+The long-term safety model should include:
+
+- Explicit user approval before final submit, payment, checkout, account changes, sending messages, or deleting data.
+- Site and origin permissions for automation.
+- Clear action previews before high-impact actions.
+- Better separation between page content, user instructions, and agent control logic.
+- Audit logs for tool calls and model decisions.
+- Stronger prompt-injection handling before use on sensitive sites.
+
+## How It Works
+
+```text
+Sidepanel chat
+  -> background service worker
+  -> AI SDK model call
+  -> tool call request
+  -> content script or Chrome tabs API
+  -> tool result back to the model and UI
+```
+
+Core pieces:
+
+- `entrypoints/sidepanel/` - React chat UI, message rendering, tool result display.
+- `entrypoints/options/` - provider configuration, tool toggles, screenshot vision status.
+- `entrypoints/content.ts` - content-script bridge that exposes page tools.
+- `utils/llm-service.ts` - AI SDK streaming, model/provider setup, tool step handling.
+- `utils/ai-tools.ts` - AI SDK tool definitions and screenshot model output.
+- `utils/llm-helper.ts` - browser-page helper functions used by content scripts.
+- `utils/message-handler.ts` - background message routing.
+- `tests/unit/` - Vitest coverage for tool and service behavior.
+- `tests/e2e/` - Playwright coverage for Chrome extension workflows.
+
+## Browser Tools
+
+Current tool surface:
+
+- `find` - locate visible or matching page elements by text or selector.
+- `click` - click a safe target by selector or text.
+- `type` - fill text into an input, textarea, or editable field.
+- `select` - choose a dropdown option by value, visible label, or index.
+- `formMap` - inspect forms, labels, required fields, field values, dropdown options, and submit controls.
+- `extract` - extract page text or element content.
+- `summary` - summarize page structure and visible content.
+- `screenshot` - capture a PNG screenshot of the visible tab.
+- `getResponsePage` - retrieve paginated long tool responses.
+
+The tool set intentionally avoids arbitrary script execution, arbitrary network calls, and final-authority actions.
+
+The `click` tool classifies final-authority controls before dispatching the event. Submit, purchase, payment, booking, sending, and destructive controls return an approval-required result instead of clicking. Typing with `pressEnter: true` also checks whether Enter could submit a final-authority form; when it could, the field is filled, Enter is skipped, and the tool returns an approval-required result.
+
+## Provider Notes
+
+OpenAI-compatible does not always mean vision-compatible for tool results.
+
+Official OpenAI is configured through the AI SDK Responses path so screenshot tool results can be passed as image input. OpenAI-compatible chat-completions endpoints may receive screenshot results as text or JSON instead of true image input. The options page now surfaces that difference so you can choose the right provider for visual tasks.
+
+Recommended development setup:
+
+- Local text/tool testing: LM Studio with a tool-capable model.
+- Vision testing: official OpenAI Responses-compatible models, or a provider proven to support multimodal tool results.
+- Browser regression testing: Playwright Chrome extension project.
 
 ## Quick Start
 
-Currently there aren't ready-to-use extension builds.
-
-For development setup, see [DEVELOPMENT.md](DEVELOPMENT.md).
-
-Once you got the extension running, if you want to see a quick demo go to Google.com and type `click Reject All, search fluffy robots, and tell me which 3 are the most popular`
-
-## Installation
-
-### Chrome Installation
+Install dependencies:
 
 ```sh
-pnpm install
-pnpm dev:chrome
+npx --yes pnpm@10.12.4 install --frozen-lockfile
 ```
 
-This should install dependencies, build the extension, and launch Chrome in extension development mode.
+Build the Chrome extension:
+
+```sh
+npx --yes pnpm@10.12.4 build:chrome
+```
+
+Load it in Chrome/Chromium:
+
+1. Open `chrome://extensions/`.
+2. Enable Developer mode.
+3. Click Load unpacked.
+4. Select `.output/chrome-mv3/`.
+5. Open the extension sidepanel and configure a provider from the options page.
+
+Development mode:
+
+```sh
+npx --yes pnpm@10.12.4 dev:chrome
+```
 
 ## Configuration
 
-### Initial Setup
+1. Open the extension options page.
+2. Choose a provider: LM Studio, OpenAI, OpenRouter, or Custom.
+3. Set endpoint, model, and API key if required.
+4. Enable automatic tool use.
+5. Enable screenshot tool only when the provider/model path can handle screenshots usefully.
+6. Use a separate browser profile for testing.
 
-1. **Open Settings**:
-   - Click the gear icon (⚙️) in the extension sidepanel
-   - Or right-click the extension icon → Options
+LM Studio default:
 
-2. **Start LM Studio**:
-   - Launch LM Studio application
-   - Load a chat model
-   - Go to Developer tab
-   - Start the local server (should show green indicator)
+```text
+Endpoint: http://localhost:1234/v1/chat/completions
+Model: local-model or the loaded model id
+API key: blank
+```
 
-3. **Configure LM Studio** (recommended for local models):
-   - Select "LM Studio" from the provider dropdown
-   - Endpoint: `http://localhost:1234/v1/chat/completions` (default)
-   - Model: Enter model API identifier (e.g., "qwen/qwen3-coder-30b")
-   - API Key: Leave blank
-   - Click "Test Connection" to verify
-   - Click "Save Settings"
+OpenAI default:
 
-4. **Start Chatting**:
-   - Open the extension sidepanel
-   - Type your message and press Enter
-   - The extension will communicate with your local LLM and interact with the open tab (each tab will have its own session)
+```text
+Endpoint: https://api.openai.com/v1/chat/completions
+Model: a current multimodal/tool-capable model
+API key: required
+```
 
-### Alternative Providers
+## Testing
 
-You can also configure:
+Run unit tests:
 
-- **OpenAI API**: Requires API key
-- **Custom endpoints**: Any OpenAI-compatible API
+```sh
+npx --yes pnpm@10.12.4 test:ci
+```
 
-## Troubleshooting
+Typecheck:
 
-- **Extension won't load**: Check browser console for errors
-- **Can't connect to LM Studio**: Ensure server is running on localhost:1234
-- **No response from LLM**: Check LM Studio logs and network requests in DevTools
-- **Permissions issues**: Make sure developer mode is enabled
+```sh
+npx --yes pnpm@10.12.4 typecheck
+```
 
-## Development
+Lint:
 
-For development setup, testing, and contribution guidelines, see [DEVELOPMENT.md](DEVELOPMENT.md).
+```sh
+npx --yes pnpm@10.12.4 lint
+```
 
-## API Compatibility
+Build Chrome:
 
-The extension uses Vercel AI SDK and currently implements OpenAI-compatible chat completions API format, supporting:
+```sh
+npx --yes pnpm@10.12.4 build:chrome
+```
 
-- OpenAI API
-- LM Studio local server
-- Any OpenAI-compatible endpoint
+Run deterministic Chrome E2E tests:
+
+```sh
+npx --yes pnpm@10.12.4 build:chrome
+npx --yes pnpm@10.12.4 exec playwright test --project=chrome-extension
+```
+
+Live LLM diagnostics are opt-in because they need a running local/provider endpoint:
+
+```sh
+RUN_LIVE_LLM_E2E=1 npx --yes pnpm@10.12.4 exec playwright test tests/e2e/streaming.spec.ts --project=chrome-extension
+```
+
+Manual product test sheet: [docs/browser-agent-test-sheet.md](docs/browser-agent-test-sheet.md)
+
+## Feature Roadmap
+
+Near-term product features:
+
+- Action approval queue for final submit, checkout, payment, account changes, sending messages, and destructive actions.
+- Task mode presets: form filling, shopping cart preparation, research/comparison, page Q&A, developer inspection.
+- Better form understanding: labels, validation messages, required fields, radio groups, file inputs, date pickers, and multi-step forms.
+- Durable user profile vault for reusable form data, with explicit per-task consent.
+- Visual grounding loop: screenshot, element map, and page text combined into one model-readable page state.
+- Browser navigation tools with guardrails: open URL, back/forward, tab selection, and wait-for-page-state.
+- Site permission model so the user can allow or deny automation by origin.
+- Tool execution timeline and replayable debug logs.
+- Provider capability contracts for tool calling, streaming, vision, and multimodal tool outputs.
+- Mock-provider test harness for deterministic agent loops without relying on live LLMs.
+
+Safety and trust features:
+
+- Prompt-injection classifier and page-content trust boundaries.
+- User-visible action previews before high-impact actions.
+- Secret redaction in logs and model context.
+- Domain-scoped memory with easy reset.
+- "Stop now" and "undo where possible" controls.
+- Per-tool risk levels and policy enforcement.
+
+Quality features:
+
+- Full browser smoke for screenshot vision.
+- Golden tests for application forms, carts, bookings, and multi-step flows.
+- Accessibility-aware element finding.
+- Cross-window screenshot reliability.
+- Performance budgets for long pages and large tool results.
+
+## Development Notes
+
+The repo currently uses WXT, React, TypeScript, AI SDK v6, Vitest, Playwright, and Biome.
+
+Known practical notes:
+
+- The Chrome build output is `.output/chrome-mv3/`.
+- Deterministic E2E tests use the built extension, so rebuild before running them.
+- Development commands use `pnpm@10.12.4` through `npx` so a global pnpm install is not required.
+- The extension requests broad host access for reliable content scripts and screenshots during prototyping; this should be paired with a stronger user-facing permission model before public release.
 
 ## License
 
-MIT
+MIT. This repository retains the upstream copyright notice for Daniel Demmel's original work and includes additional prototype changes built on that foundation.

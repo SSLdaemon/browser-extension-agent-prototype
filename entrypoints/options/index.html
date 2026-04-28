@@ -3,77 +3,88 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>LLM Chat Extension Settings</title>
+  <title>Browser Agent Settings</title>
   <link rel="stylesheet" href="index.css">
 </head>
 <body>
   <div class="container">
     <header>
-      <h1>LLM Chat Extension Settings</h1>
+      <div>
+        <h1>Browser Agent Settings</h1>
+        <p class="header-summary">Provider setup, tool permissions, screenshot support, and local data controls.</p>
+      </div>
+      <span class="settings-badge">Local settings</span>
     </header>
 
-    <main>
+    <main class="settings-grid">
       <section class="settings-section">
-        <h2>LLM Provider Configuration</h2>
+        <h2>Provider</h2>
         
         <div class="form-group">
-          <label for="provider-select">Provider:</label>
+          <label for="provider-select">Provider</label>
           <select id="provider-select">
             <option value="">Select a provider...</option>
           </select>
         </div>
 
         <div class="form-group">
-          <label for="endpoint-input">API Endpoint:</label>
+          <label for="endpoint-input">API endpoint</label>
           <input type="url" id="endpoint-input" placeholder="https://api.example.com/v1/chat/completions">
         </div>
 
         <div class="form-group">
-          <label for="model-input">Model:</label>
+          <label for="model-input">Model</label>
           <input type="text" id="model-input" placeholder="gpt-4">
         </div>
 
         <div class="form-group">
-          <label for="api-key-input">API Key:</label>
+          <label for="api-key-input">API key</label>
           <input type="password" id="api-key-input" placeholder="Enter your API key (leave empty for local models)">
         </div>
 
         <div class="form-actions">
-          <button id="test-connection" class="btn-secondary">Test Connection</button>
+          <button type="button" id="test-connection" class="btn-secondary">Test Connection</button>
         </div>
 
         <div id="status-message" class="status-message"></div>
       </section>
 
       <section class="settings-section">
-        <h2>Response Settings</h2>
+        <h2>Responses</h2>
         <div class="form-group">
-          <label for="truncation-limit-input">Response Truncation Limit (characters):</label>
+          <label for="truncation-limit-input">Truncation limit</label>
           <input type="number" id="truncation-limit-input" min="100" step="100" placeholder="2000">
           <p class="help-text">Maximum length of tool responses before truncation. Helps prevent context overflow. Default: 2000 characters.</p>
         </div>
       </section>
 
       <section class="settings-section">
-        <h2>Tool Settings</h2>
+        <h2>Tools</h2>
         <div class="form-group">
           <label class="checkbox-label">
             <input type="checkbox" id="tools-enabled">
             <span>Enable automatic tool use</span>
           </label>
-          <p class="help-text">When enabled, the LLM can autonomously call browser automation tools like find(), extract(), summary(), describe(), etc to help with your requests.</p>
+          <p class="help-text">When enabled, Browser Agent can call browser automation tools like find(), extract(), summary(), and describe() to help with your requests.</p>
         </div>
         <div class="form-group">
           <label class="checkbox-label">
             <input type="checkbox" id="screenshot-tool-enabled">
             <span>Enable screenshot tool</span>
           </label>
-          <p class="help-text">When enabled, the LLM can capture screenshots of pages. <strong>Note:</strong> Only enable this if you're using a vision-capable model, otherwise screenshots won't provide value.</p>
+          <p class="help-text">When enabled, Browser Agent can capture screenshots of pages. Screenshot analysis depends on both the model and provider API path.</p>
+          <p id="screenshot-vision-support" class="help-text screenshot-vision-status" aria-live="polite"></p>
         </div>
       </section>
 
+      <section class="settings-section safety-section">
+        <h2>Safety</h2>
+        <p class="help-text">Browser Agent may fill forms, prepare carts, and move through review steps, but final authority stays with you.</p>
+        <p class="help-text authority-boundary">Submit, purchase, send, delete, and other irreversible actions require user approval before the click or Enter submit is dispatched.</p>
+      </section>
+
       <section class="settings-section">
-        <h2>Debug Settings</h2>
+        <h2>Debug</h2>
         <div class="form-group">
           <label class="checkbox-label">
             <input type="checkbox" id="debug-mode">
@@ -85,8 +96,8 @@
 
       <section class="settings-section">
         <h2>Chat History</h2>
-        <p>Your chat history is stored locally in the browser.</p>
-        <button id="clear-history" class="btn-secondary">Clear Chat History</button>
+        <p class="help-text">Your chat history is stored locally in the browser.</p>
+        <button type="button" id="clear-history" class="btn-secondary">Clear Chat History</button>
       </section>
     </main>
   </div>

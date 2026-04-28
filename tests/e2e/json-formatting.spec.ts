@@ -16,8 +16,8 @@ test.describe('JSON Formatting in Tool Results', () => {
     extensionId,
   }) => {
     test.skip(
-      process.env.CI === 'true',
-      'This test involves tool interactions and is skipped in CI',
+      process.env.RUN_LIVE_LLM_E2E !== '1',
+      'Set RUN_LIVE_LLM_E2E=1 with a local LLM endpoint to run this diagnostic.',
     );
     // Step 1: Configure extension settings with mock LLM
     const optionsPage = await context.newPage();
@@ -205,8 +205,8 @@ test.describe('JSON Formatting in Tool Results', () => {
     extensionId,
   }) => {
     test.skip(
-      process.env.CI === 'true',
-      'This test involves tool interactions and is skipped in CI',
+      process.env.RUN_LIVE_LLM_E2E !== '1',
+      'Set RUN_LIVE_LLM_E2E=1 with a local LLM endpoint to run this diagnostic.',
     );
     // This test verifies that when JSON is large enough to require pagination,
     // it's handled correctly and pagination works as expected

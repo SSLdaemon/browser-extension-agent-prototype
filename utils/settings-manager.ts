@@ -23,7 +23,7 @@ export class SettingsManager {
         let needsUpdate = false;
 
         if (typeof settings.debugMode === 'undefined') {
-          settings.debugMode = true;
+          settings.debugMode = false;
           needsUpdate = true;
         }
 
@@ -61,7 +61,7 @@ export class SettingsManager {
           apiKey: '',
         },
         chatHistory: [],
-        debugMode: true,
+        debugMode: false,
         truncationLimit: DEFAULT_TRUNCATION_LIMIT,
         toolsEnabled: true,
         screenshotToolEnabled: false,

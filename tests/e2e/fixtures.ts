@@ -11,6 +11,19 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+const SYSTEM_CHROMIUM_CANDIDATES = [
+  process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+  '/usr/bin/chromium',
+  '/usr/bin/chromium-browser',
+  '/usr/bin/google-chrome',
+].filter((candidate): candidate is string => Boolean(candidate));
+
+function getChromiumLaunchSource() {
+  const executablePath = SYSTEM_CHROMIUM_CANDIDATES.find((candidate) => fs.existsSync(candidate));
+
+  return executablePath ? { executablePath } : { channel: 'chromium' as const };
+}
+
 export const test = base.extend<{
   context: BrowserContext;
   extensionId: string;
@@ -20,8 +33,7 @@ export const test = base.extend<{
   context: async ({}, use) => {
     const pathToExtension = path.join(__dirname, '../../.output/chrome-mv3');
     const context = await chromium.launchPersistentContext('', {
-      channel: 'chromium',
-      devtools: true,
+      ...getChromiumLaunchSource(),
       args: [
         `--disable-extensions-except=${pathToExtension}`,
         `--load-extension=${pathToExtension}`,

@@ -5,6 +5,10 @@ test.describe('Extension Integration Tests', () => {
   test('should save and load settings', async ({ context, extensionId }) => {
     const page = await context.newPage();
     await page.goto(`chrome-extension://${extensionId}/options.html`);
+    await expect(page.locator('#provider-select option')).toHaveCount(5);
+    await expect(page.locator('#endpoint-input')).toHaveValue(
+      'http://localhost:1234/v1/chat/completions',
+    );
 
     // Fill out the settings form with OpenAI settings
     await page.selectOption('#provider-select', '1'); // Select OpenAI (index 1)
@@ -12,8 +16,15 @@ test.describe('Extension Integration Tests', () => {
     await page.fill('#model-input', 'gpt-3.5-turbo');
     await page.fill('#api-key-input', 'test-key-123');
 
-    // Settings auto-save, so just wait for the save operation
-    await page.waitForTimeout(1000);
+    // Settings auto-save is debounced; wait for storage rather than racing a timeout.
+    await expect
+      .poll(async () => {
+        return page.evaluate(async () => {
+          const stored = await (globalThis as any).chrome.storage.local.get('settings');
+          return stored.settings?.provider?.endpoint ?? '';
+        });
+      })
+      .toBe('https://api.openai.com/v1/chat/completions');
 
     // Reload the page and check if settings are preserved
     await page.reload();

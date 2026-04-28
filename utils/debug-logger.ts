@@ -54,6 +54,120 @@ function isValidLogEntryArray(arr: any): arr is LogEntry[] {
   return Array.isArray(arr) && arr.every(isValidLogEntry);
 }
 
+const REDACTED_VALUE = '[REDACTED]';
+const SENSITIVE_FIELD_PATTERN =
+  /^(?:api[-_]?key|x[-_]?api[-_]?key|authorization|access[-_]?token|refresh[-_]?token|id[-_]?token|token|secret|password)$/i;
+const TYPED_TEXT_FIELD_PATTERN = /^(?:text|typedText|inputText|value)$/i;
+const TYPE_TOOL_INDICATOR_KEYS = ['functionName', 'function', 'toolName', 'name'];
+const DATA_URL_PATTERN =
+  /\bdata:[a-z][a-z0-9.+-]*\/[a-z0-9.+-]+(?:;[a-z0-9.+-]+(?:=[^,;\s]*)?)*(?:;base64)?,[^\s"'<>)]*/gi;
+const BEARER_TOKEN_PATTERN = /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi;
+const SK_TOKEN_PATTERN = /\bsk-[A-Za-z0-9][A-Za-z0-9_-]{7,}\b/g;
+const API_KEY_ASSIGNMENT_PATTERN =
+  /((?:["']?)(?:x[-_]?api[-_]?key|api[-_]?key)(?:["']?)\s*[:=]\s*)(["']?)([^"',\s&}]+)/gi;
+const TYPED_RESULT_PATTERN = /\bTyped\s+"[^"]*"\s+into\b/gi;
+const TYPE_TOOL_MESSAGE_PATTERN = /\b(?:tool execution:\s*type|type tool)\b/i;
+
+interface RedactionContext {
+  inTypeTool: boolean;
+}
+
+function redactString(value: string): string {
+  return value
+    .replace(DATA_URL_PATTERN, REDACTED_VALUE)
+    .replace(BEARER_TOKEN_PATTERN, `Bearer ${REDACTED_VALUE}`)
+    .replace(SK_TOKEN_PATTERN, REDACTED_VALUE)
+    .replace(API_KEY_ASSIGNMENT_PATTERN, (_match, prefix, quote) => {
+      return `${prefix}${quote || ''}${REDACTED_VALUE}`;
+    })
+    .replace(TYPED_RESULT_PATTERN, `Typed "${REDACTED_VALUE}" into`);
+}
+
+function isTypeToolObject(value: Record<string, any>): boolean {
+  return TYPE_TOOL_INDICATOR_KEYS.some((key) => {
+    const indicator = value[key];
+    return typeof indicator === 'string' && indicator.toLowerCase() === 'type';
+  });
+}
+
+function isTypeToolMessage(message: string): boolean {
+  return TYPE_TOOL_MESSAGE_PATTERN.test(message);
+}
+
+function redactLogValue(
+  value: any,
+  context: RedactionContext = { inTypeTool: false },
+  seen = new WeakMap<object, any>(),
+): any {
+  if (typeof value === 'string') {
+    return redactString(value);
+  }
+
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+
+  if (seen.has(value)) {
+    return '[Circular]';
+  }
+
+  if (value instanceof Error) {
+    return redactLogValue(
+      {
+        name: value.name,
+        message: value.message,
+        stack: value.stack,
+        cause: 'cause' in value ? value.cause : undefined,
+      },
+      context,
+      seen,
+    );
+  }
+
+  if (value instanceof Date) {
+    return value;
+  }
+
+  if (Array.isArray(value)) {
+    const redactedArray: any[] = [];
+    seen.set(value, redactedArray);
+    for (const item of value) {
+      redactedArray.push(redactLogValue(item, context, seen));
+    }
+    return redactedArray;
+  }
+
+  const nextContext = {
+    inTypeTool: context.inTypeTool || isTypeToolObject(value),
+  };
+  const redactedObject: Record<string, any> = {};
+  seen.set(value, redactedObject);
+
+  for (const [key, childValue] of Object.entries(value)) {
+    if (SENSITIVE_FIELD_PATTERN.test(key)) {
+      redactedObject[key] = REDACTED_VALUE;
+      continue;
+    }
+
+    if (nextContext.inTypeTool && TYPED_TEXT_FIELD_PATTERN.test(key)) {
+      redactedObject[key] = REDACTED_VALUE;
+      continue;
+    }
+
+    redactedObject[key] = redactLogValue(childValue, nextContext, seen);
+  }
+
+  return redactedObject;
+}
+
+function redactLogEntry(log: LogEntry): LogEntry {
+  return {
+    ...log,
+    message: redactString(log.message),
+    ...(typeof log.data === 'undefined' ? {} : { data: redactLogValue(log.data) }),
+  };
+}
+
 export class DebugLogger {
   private static instances: Map<LogEntry['context'], DebugLogger> = new Map();
   private static sharedStorage: StorageAdapter<LogEntry[]> | null = null;
@@ -92,17 +206,18 @@ export class DebugLogger {
 
   private async storeLogs(logs: LogEntry[]): Promise<void> {
     try {
+      const redactedLogs = logs.map(redactLogEntry);
       if (DebugLogger.sharedStorage) {
-        await DebugLogger.sharedStorage.set(DebugLogger.logKey, logs);
+        await DebugLogger.sharedStorage.set(DebugLogger.logKey, redactedLogs);
       } else {
         // Fallback to extension storage
-        await browser.storage.local.set({ [DebugLogger.logKey]: logs });
+        await browser.storage.local.set({ [DebugLogger.logKey]: redactedLogs });
       }
     } catch (error) {
       console.error('Failed to store debug logs:', error);
       // Try fallback storage
       try {
-        await browser.storage.local.set({ [DebugLogger.logKey]: logs });
+        await browser.storage.local.set({ [DebugLogger.logKey]: logs.map(redactLogEntry) });
       } catch (fallbackError) {
         console.error('Failed to store debug logs in fallback storage:', fallbackError);
       }
@@ -114,7 +229,7 @@ export class DebugLogger {
       if (DebugLogger.sharedStorage) {
         const logs = await DebugLogger.sharedStorage.get(DebugLogger.logKey);
         if (logs && isValidLogEntryArray(logs)) {
-          return logs;
+          return logs.map(redactLogEntry);
         }
         return [];
       } else {
@@ -122,7 +237,7 @@ export class DebugLogger {
         const result = await browser.storage.local.get([DebugLogger.logKey]);
         const logs = result[DebugLogger.logKey];
         if (logs && isValidLogEntryArray(logs)) {
-          return logs;
+          return logs.map(redactLogEntry);
         }
         return [];
       }
@@ -133,7 +248,7 @@ export class DebugLogger {
         const result = await browser.storage.local.get([DebugLogger.logKey]);
         const logs = result[DebugLogger.logKey];
         if (logs && isValidLogEntryArray(logs)) {
-          return logs;
+          return logs.map(redactLogEntry);
         }
         return [];
       } catch (fallbackError) {
@@ -148,29 +263,33 @@ export class DebugLogger {
   }
 
   private async addLog(level: LogEntry['level'], message: string, data?: any): Promise<void> {
+    const redactedMessage = redactString(message);
+    const redactionContext = { inTypeTool: isTypeToolMessage(message) };
+    const redactedData =
+      typeof data === 'undefined' ? undefined : redactLogValue(data, redactionContext);
     const logEntry: LogEntry = {
       id: this.generateLogId(),
       timestamp: Date.now(),
       level,
       context: this.context,
-      message,
-      data,
+      message: redactedMessage,
+      data: redactedData,
     };
 
     // Always log to browser console as well
-    const consoleMessage = `[${this.context.toUpperCase()}] ${message}`;
+    const consoleMessage = `[${this.context.toUpperCase()}] ${redactedMessage}`;
     switch (level) {
       case 'debug':
-        console.debug(consoleMessage, data);
+        console.debug(consoleMessage, redactedData);
         break;
       case 'info':
-        console.info(consoleMessage, data);
+        console.info(consoleMessage, redactedData);
         break;
       case 'warn':
-        console.warn(consoleMessage, data);
+        console.warn(consoleMessage, redactedData);
         break;
       case 'error':
-        console.error(consoleMessage, data);
+        console.error(consoleMessage, redactedData);
         break;
     }
 

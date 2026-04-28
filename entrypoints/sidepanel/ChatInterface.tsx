@@ -2,8 +2,8 @@ import type React from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Storage } from 'webextension-polyfill';
 import browser from 'webextension-polyfill';
-import { toolDescriptions } from '~/utils/ai-tools';
 import { sidepanelLogger } from '~/utils/debug-logger';
+import { toolDescriptions } from '~/utils/tool-descriptions';
 import type {
   ChatMessage,
   ExtensionSettings,
@@ -13,7 +13,7 @@ import type {
 } from '~/utils/types';
 import { createStableId, isExtensionSettings } from '~/utils/types';
 import DebugLogViewer from './components/DebugLogViewer';
-import ManualToolInterface from './ManualToolInterface';
+import ManualToolInterface, { ToolOutputDisplay } from './ManualToolInterface';
 import { MemoizedMarkdown } from './MemoizedMarkdown';
 
 // Additional interfaces for AI SDK message parts
@@ -48,11 +48,51 @@ interface ToolPart extends MessagePartBase {
   errorText?: string;
 }
 
-type MessagePart = TextPart | ToolPart;
+interface StepStartPart extends MessagePartBase {
+  type: 'step-start';
+}
+
+type MessagePart = TextPart | ToolPart | StepStartPart;
 
 interface StreamingChatMessageWithParts extends ChatMessage {
   parts?: MessagePart[];
   currentStreamingText?: string;
+}
+
+const IDLE_STATUS_TEXT = 'Ready · final actions gated · user approval required';
+
+function getContentItemKey(item: MessageContentItem, index: number): string {
+  if (item.type === 'text') {
+    return createStableId('text', index.toString());
+  }
+
+  if (item.type === 'input_image') {
+    return createStableId('image', index.toString());
+  }
+
+  return createStableId('content-item', index.toString());
+}
+
+function getMessagePartKey(part: MessagePart, index: number): string {
+  const stableIndex = (part.index ?? index).toString();
+
+  if (part.type === 'text') {
+    return createStableId('part-text', stableIndex);
+  }
+
+  if (part.type === 'step-start') {
+    return createStableId('part-step-start', stableIndex);
+  }
+
+  const toolPart = part as ToolPart;
+  return createStableId(
+    'part-tool',
+    JSON.stringify({
+      index: stableIndex,
+      type: toolPart.type,
+      toolName: toolPart.toolName,
+    }),
+  );
 }
 
 // Component definitions moved outside for better performance
@@ -69,17 +109,14 @@ const MessageContentComponent: React.FC<{ content: MessageContent }> = ({ conten
         if (item.type === 'text' && item.text) {
           return (
             <MemoizedMarkdown
-              key={`text-${item.text.substring(0, 20)}-${index}`}
+              key={getContentItemKey(item, index)}
               content={item.text}
               id={createStableId('text', item.text, index)}
             />
           );
         } else if (item.type === 'input_image' && item.image_url) {
           return (
-            <div
-              key={`image-${item.image_url.url.substring(item.image_url.url.length - 10)}-${index}`}
-              className="screenshot-container"
-            >
+            <div key={getContentItemKey(item, index)} className="screenshot-container">
               <img
                 src={item.image_url.url}
                 className="screenshot-thumbnail"
@@ -101,7 +138,7 @@ const ToolCallDisplay: React.FC<{ toolName: string; part: ToolPart }> = ({ toolN
 
   const renderToolCall = () => (
     <div className="tool-call">
-      <strong>🛠️ Calling:</strong>
+      <strong>Tool call:</strong>
       <br />
       {toolName}({JSON.stringify(input, null, 2)})
     </div>
@@ -109,8 +146,8 @@ const ToolCallDisplay: React.FC<{ toolName: string; part: ToolPart }> = ({ toolN
 
   const renderExecuting = () => (
     <div className="tool-result executing">
-      <strong>🔧 Tool Result:</strong>
-      <em>Executing...</em>
+      <strong>Tool result:</strong>
+      <em>Running...</em>
     </div>
   );
 
@@ -139,7 +176,7 @@ const ToolCallDisplay: React.FC<{ toolName: string; part: ToolPart }> = ({ toolN
       const imageUrl = part.output?.dataUrl || part.output?.dataUrl || '';
       return (
         <div className="tool-result">
-          <strong>🔧 Tool Result:</strong>
+          <strong>Tool result:</strong>
           <div className="screenshot-container">
             <button
               type="button"
@@ -148,7 +185,7 @@ const ToolCallDisplay: React.FC<{ toolName: string; part: ToolPart }> = ({ toolN
                 cursor: 'pointer',
                 maxWidth: '300px',
                 maxHeight: '200px',
-                border: '1px solid #ccc',
+                border: '1px solid var(--sidepanel-line)',
                 background: 'none',
                 padding: '0',
               }}
@@ -192,20 +229,13 @@ const ToolCallDisplay: React.FC<{ toolName: string; part: ToolPart }> = ({ toolN
         }
       }
 
-      return (
-        <div className="tool-result">
-          <strong>🔧 Tool Result:</strong>
-          <pre>
-            <code>{JSON.stringify(displayOutput, null, 2)}</code>
-          </pre>
-        </div>
-      );
+      return <ToolOutputDisplay output={displayOutput} />;
     }
   };
 
   const renderError = () => (
     <div className="tool-result">
-      <strong>🔧 Tool Result:</strong>
+      <strong>Tool error:</strong>
       <pre>
         <code>Error: {part.errorText || 'Unknown error'}</code>
       </pre>
@@ -241,6 +271,10 @@ const ToolCallDisplay: React.FC<{ toolName: string; part: ToolPart }> = ({ toolN
 };
 
 const MessagePart: React.FC<{ part: MessagePart; index: number }> = ({ part, index }) => {
+  if (part.type === 'step-start') {
+    return null;
+  }
+
   if (part.type === 'text') {
     const textPart = part as TextPart;
     if (textPart.text?.trim()) {
@@ -277,7 +311,9 @@ const ChatInterface: React.FC = () => {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputValue, setInputValue] = useState('');
   const [isLoading, setIsLoading] = useState(false);
-  const [status, setStatus] = useState<{ text: string; type?: 'error' | 'thinking' }>({ text: '' });
+  const [status, setStatus] = useState<{ text: string; type?: 'error' | 'thinking' }>({
+    text: IDLE_STATUS_TEXT,
+  });
   const [tabId, setTabId] = useState<number | null>(null);
   const [showDebugLogs, setShowDebugLogs] = useState(false);
   const [showToolsPanel, setShowToolsPanel] = useState(false);
@@ -285,14 +321,16 @@ const ChatInterface: React.FC = () => {
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const isRefreshingRef = useRef(false);
 
-  const getCurrentTab = useCallback(async (): Promise<void> => {
+  const getCurrentTab = useCallback(async (): Promise<number | null> => {
     try {
       const tabs = await browser.tabs.query({ active: true, lastFocusedWindow: true });
-      const currentTabId = tabs[0]?.id || 1; // Use fallback if no tab ID
+      const currentTabId = tabs[0]?.id ?? null;
       setTabId(currentTabId);
+      return currentTabId;
     } catch (error) {
       console.error('Error getting current tab:', error);
-      setTabId(1); // Fallback
+      setTabId(null);
+      return null;
     }
   }, []);
 
@@ -317,52 +355,55 @@ const ChatInterface: React.FC = () => {
     [],
   );
 
-  const loadSettings = useCallback(async () => {
-    sidepanelLogger.info('loadSettings starting...');
+  const loadSettings = useCallback(
+    async (currentTabId: number | null = tabId) => {
+      sidepanelLogger.info('loadSettings starting...');
 
-    const message: MessageFromSidebar = {
-      type: 'GET_SETTINGS',
-      payload: null,
-    };
+      const message: MessageFromSidebar = {
+        type: 'GET_SETTINGS',
+        payload: null,
+      };
 
-    try {
-      sidepanelLogger.debug('Sending GET_SETTINGS request');
-      const response = (await browser.runtime.sendMessage(message)) as MessageToSidebar;
+      try {
+        sidepanelLogger.debug('Sending GET_SETTINGS request');
+        const response = (await browser.runtime.sendMessage(message)) as MessageToSidebar;
 
-      if (response.type === 'SETTINGS_RESPONSE') {
-        const newSettings = response.payload as ExtensionSettings;
-        sidepanelLogger.debug('Settings received', {
-          hasSettings: !!newSettings,
-          hasTabConversations: !!newSettings?.tabConversations,
+        if (response.type === 'SETTINGS_RESPONSE') {
+          const newSettings = response.payload as ExtensionSettings;
+          sidepanelLogger.debug('Settings received', {
+            hasSettings: !!newSettings,
+            hasTabConversations: !!newSettings?.tabConversations,
+          });
+          setSettings(newSettings);
+
+          // Update messages for current tab
+          sidepanelLogger.debug('About to call getTabChatHistory', {
+            tabId: currentTabId,
+            newSettingsType: typeof newSettings,
+          });
+          const tabHistory = getTabChatHistory(newSettings, currentTabId);
+          sidepanelLogger.debug('Tab history loaded', {
+            messageCount: tabHistory?.length || 0,
+            isArray: Array.isArray(tabHistory),
+          });
+          setMessages(tabHistory);
+        }
+      } catch (error) {
+        sidepanelLogger.error('Error in loadSettings', {
+          error: error instanceof Error ? error.message : error,
         });
-        setSettings(newSettings);
-
-        // Update messages for current tab
-        sidepanelLogger.debug('About to call getTabChatHistory', {
-          tabId,
-          newSettingsType: typeof newSettings,
+        setStatus({
+          text: 'Error loading settings. Please check your configuration.',
+          type: 'error',
         });
-        const tabHistory = getTabChatHistory(newSettings, tabId);
-        sidepanelLogger.debug('Tab history loaded', {
-          messageCount: tabHistory?.length || 0,
-          isArray: Array.isArray(tabHistory),
-        });
-        setMessages(tabHistory);
       }
-    } catch (error) {
-      sidepanelLogger.error('Error in loadSettings', {
-        error: error instanceof Error ? error.message : error,
-      });
-      setStatus({
-        text: 'Error loading settings. Please check your configuration.',
-        type: 'error',
-      });
-    }
-  }, [tabId, getTabChatHistory]);
+    },
+    [tabId, getTabChatHistory],
+  );
 
   const initializeChat = useCallback(async () => {
-    await getCurrentTab();
-    await loadSettings();
+    const currentTabId = await getCurrentTab();
+    await loadSettings(currentTabId);
   }, [getCurrentTab, loadSettings]);
 
   useEffect(() => {
@@ -405,7 +446,7 @@ const ChatInterface: React.FC = () => {
     const handleTabChange = async (activeInfo: { tabId: number }) => {
       if (activeInfo.tabId !== tabId) {
         setTabId(activeInfo.tabId);
-        // Don't call loadSettings here as it will be handled by the storage listener
+        setMessages(getTabChatHistory(settings, activeInfo.tabId));
       }
     };
 
@@ -415,7 +456,7 @@ const ChatInterface: React.FC = () => {
         browser.tabs.onActivated.removeListener(handleTabChange);
       };
     }
-  }, [tabId]);
+  }, [tabId, settings, getTabChatHistory]);
 
   const scrollToBottom = useCallback(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -438,7 +479,7 @@ const ChatInterface: React.FC = () => {
 
     if (!settings?.provider?.endpoint) {
       sidepanelLogger.warn('No provider endpoint configured');
-      setStatus({ text: 'Please configure your LLM provider in settings.', type: 'error' });
+      setStatus({ text: 'Please configure your agent provider in settings.', type: 'error' });
       return;
     }
 
@@ -448,7 +489,7 @@ const ChatInterface: React.FC = () => {
     });
     setInputValue('');
     setIsLoading(true);
-    setStatus({ text: 'Thinking...', type: 'thinking' });
+    setStatus({ text: 'Working in this tab...', type: 'thinking' });
 
     const message: MessageFromSidebar = {
       type: 'SEND_MESSAGE',
@@ -466,7 +507,7 @@ const ChatInterface: React.FC = () => {
 
       if (response.type === 'MESSAGE_RESPONSE') {
         sidepanelLogger.info('Message response received successfully');
-        setStatus({ text: '' });
+        setStatus({ text: IDLE_STATUS_TEXT });
         // Messages will be updated via storage listener
       } else if (response.type === 'ERROR') {
         const errorPayload = response.payload as { error: string };
@@ -497,12 +538,12 @@ const ChatInterface: React.FC = () => {
       if (response.type === 'SETTINGS_RESPONSE') {
         setSettings(response.payload as ExtensionSettings);
         setMessages([]);
-        setStatus({ text: 'Chat cleared' });
-        setTimeout(() => setStatus({ text: '' }), 2000);
+        setStatus({ text: 'Conversation cleared' });
+        setTimeout(() => setStatus({ text: IDLE_STATUS_TEXT }), 2000);
       }
     } catch (error) {
       console.error('Error clearing chat:', error);
-      setStatus({ text: 'Error clearing chat', type: 'error' });
+      setStatus({ text: 'Error clearing conversation', type: 'error' });
     }
   };
 
@@ -518,6 +559,7 @@ const ChatInterface: React.FC = () => {
       payload: {
         function: functionName,
         arguments: args,
+        tabId: tabId ?? undefined,
       },
     };
 
@@ -528,18 +570,25 @@ const ChatInterface: React.FC = () => {
         const result = response.payload as { success: boolean; error?: string };
         if (result.success) {
           setStatus({
-            text: `${functionName} completed successfully! Results:\n${JSON.stringify(response.payload)}`,
+            text: `${functionName} completed. Result shown in the tools panel.`,
           });
+          return response.payload;
         } else {
           setStatus({ text: `${functionName} failed: ${result.error}`, type: 'error' });
+          return response.payload;
         }
       } else if (response.type === 'ERROR') {
         const errorPayload = response.payload as { error: string };
         setStatus({ text: `Error: ${errorPayload.error}`, type: 'error' });
+        return { success: false, error: errorPayload.error };
       }
     } catch (error) {
       console.error('Error testing function:', error);
       setStatus({ text: 'Error testing function. Please try again.', type: 'error' });
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : 'Error testing function. Please try again.',
+      };
     }
   };
 
@@ -557,7 +606,7 @@ const ChatInterface: React.FC = () => {
       return (
         <div className="assistant-message">
           {messageWithParts.parts.map((part: MessagePart, index: number) => (
-            <MessagePart key={`part-${index}-${part.type}`} part={part} index={index} />
+            <MessagePart key={getMessagePartKey(part, index)} part={part} index={index} />
           ))}
         </div>
       );
@@ -581,7 +630,7 @@ const ChatInterface: React.FC = () => {
   return (
     <div className="chat-container">
       <header className="chat-header">
-        <h1>LLM Chat</h1>
+        <h1>Browser Agent</h1>
         <div className="header-buttons">
           {settings?.debugMode && (
             <button
@@ -590,7 +639,7 @@ const ChatInterface: React.FC = () => {
               className="header-btn"
               title="View debug logs"
             >
-              🐛 Logs
+              Logs
             </button>
           )}
           <button
@@ -599,25 +648,25 @@ const ChatInterface: React.FC = () => {
             className="header-btn"
             title="Toggle manual tools panel"
           >
-            🛠️ Tools
+            Tools
           </button>
           <button
             type="button"
             id="clear-btn"
             onClick={clearChat}
             className="header-btn"
-            title="Clear Chat"
+            title="Clear conversation"
           >
-            🗑️ Clear
+            Clear
           </button>
           <button
             type="button"
             id="settings-btn"
             onClick={openSettings}
             className="header-btn"
-            title="Open Settings"
+            title="Open settings"
           >
-            ⚙️ Settings
+            Settings
           </button>
         </div>
       </header>
@@ -626,13 +675,14 @@ const ChatInterface: React.FC = () => {
         <div id="messages" className="messages">
           {!messages || messages.length === 0 ? (
             <div className="welcome-message">
-              <h3>Welcome to LLM Actions!</h3>
+              <h3>Ready to work in this tab</h3>
               <p>
-                Start a conversation with your configured LLM. The assistant can now autonomously
-                use browser automation tools when enabled in settings.
+                Tell the browser agent what to inspect, fill, compare, or prepare. It can use
+                enabled automation tools and pause before final actions.
               </p>
               <p>
-                <strong>Available Tools:</strong> {Object.values(toolDescriptions).join(', ')}.
+                <strong>Available browser tools:</strong>{' '}
+                {Object.values(toolDescriptions).join(', ')}.
               </p>
             </div>
           ) : (
@@ -682,7 +732,7 @@ const ChatInterface: React.FC = () => {
           onChange={(e) => setInputValue(e.target.value)}
           onKeyDown={handleKeyPress}
           className="message-input"
-          placeholder="Type your message..."
+          placeholder="Tell the agent what to do in this tab..."
           rows={2}
           disabled={isLoading}
         />

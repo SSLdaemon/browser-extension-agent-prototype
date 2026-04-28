@@ -37,7 +37,10 @@ test.describe('Streaming Functionality', () => {
   });
 
   test('should stream text with real LLM API and tool calls', async ({ context, extensionId }) => {
-    test.skip(process.env.CI === 'true', 'This test requires LLM API access and is skipped in CI');
+    test.skip(
+      process.env.RUN_LIVE_LLM_E2E !== '1',
+      'Set RUN_LIVE_LLM_E2E=1 with a local LLM endpoint to run this diagnostic.',
+    );
     // First configure the extension
     const optionsPage = await context.newPage();
     await optionsPage.goto(`chrome-extension://${extensionId}/options.html`);
@@ -182,7 +185,10 @@ test.describe('Streaming Functionality', () => {
   });
 
   test('should stream simple text without tool calls', async ({ context, extensionId }) => {
-    test.skip(process.env.CI === 'true', 'This test requires LLM API access and is skipped in CI');
+    test.skip(
+      process.env.RUN_LIVE_LLM_E2E !== '1',
+      'Set RUN_LIVE_LLM_E2E=1 with a local LLM endpoint to run this diagnostic.',
+    );
     // Configure the extension first
     const optionsPage = await context.newPage();
     await optionsPage.goto(`chrome-extension://${extensionId}/options.html`);

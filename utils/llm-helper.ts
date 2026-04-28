@@ -1,5 +1,27 @@
 import browser from 'webextension-polyfill';
+import {
+  type ActionRiskResult,
+  classifyClickRisk,
+  classifyKeyboardSubmitRisk,
+} from './action-policy';
+import {
+  generateSelector as generateBrowserAgentSelector,
+  getElementText as getBrowserAgentElementText,
+  isVisible as isBrowserAgentVisible,
+} from './browser-agent-dom';
 import { contentLogger } from './debug-logger';
+import { buildFormMap, type FormMapResult } from './form-map';
+import { type SelectOptionResult, selectOption } from './select-control';
+
+type ApprovalRequiredToolResult = {
+  approvalRequired: true;
+  risk: 'approval_required' | 'blocked';
+  action: 'click' | 'keyboardSubmit';
+  selector: string;
+  reason: string;
+  element: ActionRiskResult['element'];
+  result?: string;
+};
 
 export interface LLMHelperInterface {
   find(
@@ -8,6 +30,8 @@ export interface LLMHelperInterface {
       limit?: number;
       type?: string;
       visible?: boolean;
+      includeHidden?: boolean;
+      searchType?: 'text' | 'selector' | 'auto';
       offset?: number;
     },
   ): {
@@ -23,7 +47,10 @@ export interface LLMHelperInterface {
   click(
     selector?: string,
     text?: string,
-  ): string | { elements: any[]; total: number; searchText: string; action: string };
+  ):
+    | string
+    | { elements: any[]; total: number; searchText: string; action: string }
+    | ApprovalRequiredToolResult;
   type(
     selector: string,
     text: string,
@@ -32,7 +59,14 @@ export interface LLMHelperInterface {
       delay?: number;
       pressEnter?: boolean;
     },
-  ): string;
+  ): string | ApprovalRequiredToolResult;
+  select(
+    selector: string,
+    value?: string,
+    label?: string,
+    options?: { index?: number; match?: 'exact' | 'contains' },
+  ): SelectOptionResult;
+  formMap(selector?: string): FormMapResult;
   extract(selector?: string, property?: string): string;
   summary(): string;
   describe(selector: string): string;
@@ -57,74 +91,94 @@ export function createLLMHelper(): LLMHelperInterface {
 
   // Helper function to generate a unique CSS selector for an element
   function generateSelector(element: Element): string {
-    // Try to use existing ID
-    if (element.id) {
-      return `#${CSS.escape(element.id)}`;
-    }
-
-    // Try to use data attributes for uniqueness
-    const dataAttrs = Array.from(element.attributes)
-      .filter((attr) => attr.name.startsWith('data-'))
-      .slice(0, 2);
-
-    if (dataAttrs.length > 0) {
-      const dataSelector = dataAttrs
-        .map((attr) => `[${attr.name}="${CSS.escape(attr.value)}"]`)
-        .join('');
-      const candidates = document.querySelectorAll(
-        `${element.tagName.toLowerCase()}${dataSelector}`,
-      );
-      if (candidates.length === 1) {
-        return `${element.tagName.toLowerCase()}${dataSelector}`;
-      }
-    }
-
-    // Generate nth-child selector as last resort
-    let selector = element.tagName.toLowerCase();
-    let current = element;
-
-    while (current.parentElement) {
-      const parent = current.parentElement;
-      const siblings = Array.from(parent.children).filter(
-        (child) => child.tagName === current.tagName,
-      );
-
-      if (siblings.length > 1) {
-        const index = siblings.indexOf(current) + 1;
-        selector = `${current.tagName.toLowerCase()}:nth-of-type(${index}) > ${selector}`;
-      } else {
-        selector = `${current.tagName.toLowerCase()} > ${selector}`;
-      }
-
-      current = parent;
-
-      // Stop if we have a unique selector or reach the body
-      if (parent.tagName === 'BODY' || parent.id) {
-        if (parent.id) {
-          selector = `#${CSS.escape(parent.id)} > ${selector}`;
-        }
-        break;
-      }
-    }
-
-    return selector;
+    return generateBrowserAgentSelector(element);
   }
 
   // Helper function to check if element is visible
   function isVisible(element: Element): boolean {
-    const style = window.getComputedStyle(element);
-    return (
-      style.display !== 'none' &&
-      style.visibility !== 'hidden' &&
-      style.opacity !== '0' &&
-      element.getBoundingClientRect().width > 0 &&
-      element.getBoundingClientRect().height > 0
-    );
+    return isBrowserAgentVisible(element);
   }
 
   // Helper function to truncate text
   function truncate(text: string, maxLength: number): string {
     return text.length > maxLength ? `${text.substring(0, maxLength)}...` : text;
+  }
+
+  function isUnsafeDocumentTarget(selector?: string): boolean {
+    if (!selector) return false;
+    const normalized = selector.trim().toLowerCase();
+    return normalized === 'body' || normalized === 'html' || normalized === 'document';
+  }
+
+  function looksLikeSelector(pattern: string): boolean {
+    const trimmed = pattern.trim();
+    if (!trimmed) return false;
+
+    const hasWhitespace = /\s/.test(trimmed);
+    const startsWithSelectorToken = /^[#.[*]/.test(trimmed);
+    const hasCombinator = /[>~+,]/.test(trimmed);
+    const hasSelectorSyntax = startsWithSelectorToken || hasCombinator || /[#.:[\]]/.test(trimmed);
+    const isTagOnlySelector = /^[a-z][a-z0-9-]*$/i.test(trimmed);
+
+    if (hasWhitespace && !startsWithSelectorToken && !hasCombinator) {
+      return false;
+    }
+
+    if (!hasSelectorSyntax && !isTagOnlySelector) {
+      return false;
+    }
+
+    try {
+      document.querySelectorAll(trimmed);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function formatElementInfo(element: Element): string {
+    const className = element instanceof HTMLElement ? element.className : '';
+    const classInfo =
+      typeof className === 'string' && className
+        ? `.${className.split(' ').slice(0, 2).join('.')}`
+        : '';
+    return `${element.tagName.toLowerCase()}${element.id ? `#${element.id}` : ''}${classInfo}`;
+  }
+
+  function approvalRequiredResult(
+    action: 'click' | 'keyboardSubmit',
+    policy: ActionRiskResult,
+    selector: string,
+    result?: string,
+  ): ApprovalRequiredToolResult {
+    return {
+      approvalRequired: true,
+      risk: policy.risk === 'blocked' ? 'blocked' : 'approval_required',
+      action,
+      selector,
+      reason: policy.reason || 'This action requires user approval.',
+      element: policy.element,
+      result,
+    };
+  }
+
+  function keyboardSubmitApprovalResult(
+    element: HTMLElement,
+    selector: string,
+    text: string,
+    elementInfo: string,
+  ): ApprovalRequiredToolResult | null {
+    const policy = classifyKeyboardSubmitRisk(element);
+    if (policy.risk !== 'approval_required' && policy.risk !== 'blocked') {
+      return null;
+    }
+
+    return approvalRequiredResult(
+      'keyboardSubmit',
+      policy,
+      selector,
+      `Typed "${text}" into ${elementInfo} but did not press Enter because user approval is required.`,
+    );
   }
 
   // Helper function to score elements based on where the pattern matches
@@ -187,16 +241,7 @@ export function createLLMHelper(): LLMHelperInterface {
 
   // Helper function to get text content from element
   function getElementText(element: Element): string {
-    if (element instanceof HTMLInputElement) {
-      return element.value || element.placeholder || '';
-    }
-    if (element instanceof HTMLTextAreaElement) {
-      return element.value || element.placeholder || '';
-    }
-    if (element instanceof HTMLElement) {
-      return element.innerText || '';
-    }
-    return element.textContent?.trim() || '';
+    return getBrowserAgentElementText(element);
   }
 
   // Function to get settings from extension
@@ -243,6 +288,8 @@ export function createLLMHelper(): LLMHelperInterface {
         limit?: number;
         type?: string;
         visible?: boolean;
+        includeHidden?: boolean;
+        searchType?: 'text' | 'selector' | 'auto';
         offset?: number;
       } = {},
     ): {
@@ -265,30 +312,46 @@ export function createLLMHelper(): LLMHelperInterface {
           options,
         });
 
-        const regex = new RegExp(pattern, 'i');
-        const selectorQuery =
-          options.type === '*'
-            ? '*'
-            : options.type || "button, a, input, textarea, select, [role='button']";
+        const searchType =
+          options.searchType === 'auto' || !options.searchType
+            ? looksLikeSelector(pattern)
+              ? 'selector'
+              : 'text'
+            : options.searchType;
+        const includeHidden = options.includeHidden === true || options.visible === false;
+        let matchingElements: Element[];
 
-        const candidates = document.querySelectorAll(selectorQuery);
-        debugLog(`Found ${candidates.length} candidate elements for selector: ${selectorQuery}`);
+        if (searchType === 'selector') {
+          const candidates = Array.from(document.querySelectorAll(pattern));
+          debugLog(`Found ${candidates.length} candidate elements for selector: ${pattern}`);
+          matchingElements = candidates.filter((element) => includeHidden || isVisible(element));
+        } else {
+          const regex = new RegExp(pattern, 'i');
+          const selectorQuery =
+            options.type === '*'
+              ? '*'
+              : options.type || "button, a, input, textarea, select, [role='button']";
 
-        // Score and filter elements
-        const scoredElements = Array.from(candidates)
-          .map((el) => ({
-            element: el,
-            score: scoreElement(el, regex),
-          }))
-          .filter(({ score, element }) => {
-            const isVisibleElement = !options.visible || isVisible(element);
-            return score > 0 && isVisibleElement;
-          })
-          .sort((a, b) => b.score - a.score); // Sort by score descending
+          const candidates = document.querySelectorAll(selectorQuery);
+          debugLog(`Found ${candidates.length} candidate elements for selector: ${selectorQuery}`);
 
-        // Deduplicate nested elements and get final list
-        const preliminaryElements = scoredElements.map(({ element }) => element);
-        const matchingElements = deduplicateElements(preliminaryElements);
+          // Score and filter elements
+          const scoredElements = Array.from(candidates)
+            .map((el) => ({
+              element: el,
+              score: scoreElement(el, regex),
+            }))
+            .filter(({ score, element }) => {
+              const isVisibleElement =
+                includeHidden || options.visible !== true || isVisible(element);
+              return score > 0 && isVisibleElement;
+            })
+            .sort((a, b) => b.score - a.score); // Sort by score descending
+
+          // Deduplicate nested elements and get final list
+          const preliminaryElements = scoredElements.map(({ element }) => element);
+          matchingElements = deduplicateElements(preliminaryElements);
+        }
 
         const total = matchingElements.length;
         const limit = options.limit || 10;
@@ -334,7 +397,10 @@ export function createLLMHelper(): LLMHelperInterface {
     click(
       selector?: string,
       text?: string,
-    ): string | { elements: any[]; total: number; searchText: string; action: string } {
+    ):
+      | string
+      | { elements: any[]; total: number; searchText: string; action: string }
+      | ApprovalRequiredToolResult {
       const operationId = `click-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
       const startTime = Date.now();
 
@@ -349,6 +415,9 @@ export function createLLMHelper(): LLMHelperInterface {
 
         // If both selector and text are provided, prefer selector
         if (selector) {
+          if (isUnsafeDocumentTarget(selector)) {
+            return `Refusing to click unsafe document target: ${selector}`;
+          }
           element = document.querySelector(selector);
           if (!element) {
             return `No element found matching selector: ${selector}`;
@@ -357,7 +426,6 @@ export function createLLMHelper(): LLMHelperInterface {
           // Use find() internally to search by text
           const findResult = this.find(text, {
             limit: 5,
-            type: '*',
             visible: true,
           });
 
@@ -384,6 +452,28 @@ export function createLLMHelper(): LLMHelperInterface {
           return `Either selector or text must be provided`;
         }
 
+        if (element instanceof HTMLElement) {
+          const policy = classifyClickRisk(element);
+          if (policy.risk === 'approval_required' || policy.risk === 'blocked') {
+            const result = approvalRequiredResult(
+              'click',
+              policy,
+              policy.element.selector,
+              `Click requires user approval: ${
+                policy.reason || 'This action requires user approval.'
+              }`,
+            );
+            contentLogger.info('Tool execution: click requires approval', {
+              operationId,
+              duration: Date.now() - startTime,
+              selector: result.selector,
+              risk: result.risk,
+              reason: result.reason,
+            });
+            return result;
+          }
+        }
+
         // Ensure element is focusable if it's an input
         if (element instanceof HTMLElement) {
           element.focus();
@@ -393,12 +483,11 @@ export function createLLMHelper(): LLMHelperInterface {
         const clickEvent = new MouseEvent('click', {
           bubbles: true,
           cancelable: true,
-          view: window,
         });
 
         element.dispatchEvent(clickEvent);
 
-        const elementInfo = `${element.tagName.toLowerCase()}${element.id ? `#${element.id}` : ''}${element.className ? `.${element.className.split(' ').slice(0, 2).join('.')}` : ''}`;
+        const elementInfo = formatElementInfo(element);
         const result = `Clicked ${elementInfo}`;
         const duration = Date.now() - startTime;
 
@@ -436,7 +525,7 @@ export function createLLMHelper(): LLMHelperInterface {
         delay?: number;
         pressEnter?: boolean;
       },
-    ): string {
+    ): string | ApprovalRequiredToolResult {
       const operationId = `type-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
       const startTime = Date.now();
 
@@ -451,6 +540,10 @@ export function createLLMHelper(): LLMHelperInterface {
         const element = document.querySelector(selector);
         if (!element) {
           return `No element found matching selector: ${selector}`;
+        }
+
+        if (isUnsafeDocumentTarget(selector)) {
+          return `Refusing to type into unsafe document target: ${selector}`;
         }
 
         // Check if element is a button and reject
@@ -468,6 +561,8 @@ export function createLLMHelper(): LLMHelperInterface {
           element.focus();
         }
 
+        const elementInfo = formatElementInfo(element);
+
         // Handle different input types
         if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
           // Clear existing content and set new value
@@ -479,6 +574,22 @@ export function createLLMHelper(): LLMHelperInterface {
 
           // Press Enter if requested
           if (options?.pressEnter) {
+            const approvalResult = keyboardSubmitApprovalResult(
+              element,
+              selector,
+              text,
+              elementInfo,
+            );
+            if (approvalResult) {
+              contentLogger.info('Tool execution: type skipped Enter for approval', {
+                operationId,
+                duration: Date.now() - startTime,
+                selector,
+                reason: approvalResult.reason,
+              });
+              return approvalResult;
+            }
+
             element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
             element.dispatchEvent(new KeyboardEvent('keypress', { key: 'Enter', bubbles: true }));
             element.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }));
@@ -492,6 +603,22 @@ export function createLLMHelper(): LLMHelperInterface {
 
           // Press Enter if requested
           if (options?.pressEnter) {
+            const approvalResult = keyboardSubmitApprovalResult(
+              element as HTMLElement,
+              selector,
+              text,
+              elementInfo,
+            );
+            if (approvalResult) {
+              contentLogger.info('Tool execution: type skipped Enter for approval', {
+                operationId,
+                duration: Date.now() - startTime,
+                selector,
+                reason: approvalResult.reason,
+              });
+              return approvalResult;
+            }
+
             element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
             element.dispatchEvent(new KeyboardEvent('keypress', { key: 'Enter', bubbles: true }));
             element.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }));
@@ -500,7 +627,6 @@ export function createLLMHelper(): LLMHelperInterface {
           return `Element is not typeable: ${element.tagName.toLowerCase()}`;
         }
 
-        const elementInfo = `${element.tagName.toLowerCase()}${element.id ? `#${element.id}` : ''}${element.className ? `.${element.className.split(' ').slice(0, 2).join('.')}` : ''}`;
         const enterInfo = options?.pressEnter ? ' and pressed Enter' : '';
         const result = `Typed "${text}" into ${elementInfo}${enterInfo}`;
         const duration = Date.now() - startTime;
@@ -531,6 +657,101 @@ export function createLLMHelper(): LLMHelperInterface {
           error: error instanceof Error ? error.message : error,
         });
         return `Error typing into element: ${error instanceof Error ? error.message : 'Unknown error'}`;
+      }
+    },
+
+    select(
+      selector: string,
+      value?: string,
+      label?: string,
+      options?: { index?: number; match?: 'exact' | 'contains' },
+    ): SelectOptionResult {
+      const operationId = `select-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+      const startTime = Date.now();
+
+      try {
+        contentLogger.info('Tool execution: select started', {
+          operationId,
+          selector,
+          value,
+          label,
+          options,
+        });
+
+        const result = selectOption({
+          selector,
+          value,
+          label,
+          index: options?.index,
+          match: options?.match,
+        });
+
+        contentLogger.info('Tool execution: select completed', {
+          operationId,
+          duration: Date.now() - startTime,
+          selector,
+          success: result.success,
+          selectedValue: result.selectedValue,
+          selectedText: result.selectedText,
+          error: result.error,
+        });
+
+        return result;
+      } catch (error) {
+        const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+        contentLogger.error('Tool execution: select failed', {
+          operationId,
+          duration: Date.now() - startTime,
+          selector,
+          value,
+          label,
+          options,
+          error: errorMessage,
+        });
+        return {
+          success: false,
+          selector,
+          error: errorMessage,
+        };
+      }
+    },
+
+    formMap(selector?: string): FormMapResult {
+      const operationId = `formMap-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+      const startTime = Date.now();
+
+      try {
+        contentLogger.info('Tool execution: formMap started', {
+          operationId,
+          selector,
+        });
+
+        const result = buildFormMap(selector);
+
+        contentLogger.info('Tool execution: formMap completed', {
+          operationId,
+          duration: Date.now() - startTime,
+          formCount: result.forms.length,
+          unownedFieldCount: result.unownedFields.length,
+          redactedHiddenFieldCount: result.redactedHiddenFieldCount,
+        });
+
+        return result;
+      } catch (error) {
+        contentLogger.error('Tool execution: formMap failed', {
+          operationId,
+          duration: Date.now() - startTime,
+          selector,
+          error: error instanceof Error ? error.message : error,
+        });
+
+        return {
+          pageTitle: document.title,
+          url: location.href,
+          forms: [],
+          unownedFields: [],
+          redactedHiddenFieldCount: 0,
+        };
       }
     },
 
@@ -695,10 +916,14 @@ export function createLLMHelper(): LLMHelperInterface {
         // Send message to background script to capture screenshot
         if (typeof browser !== 'undefined' && browser.runtime && browser.runtime.sendMessage) {
           const response = await browser.runtime.sendMessage({ type: 'CAPTURE_SCREENSHOT' });
+          const responsePayload =
+            response && typeof response === 'object' && 'payload' in response
+              ? (response as any).payload
+              : response;
 
-          if (response && (response as any).success) {
+          if (responsePayload && (responsePayload as any).success) {
             const duration = Date.now() - startTime;
-            const dataUrl = (response as any).dataUrl;
+            const dataUrl = (responsePayload as any).dataUrl;
 
             contentLogger.info('Tool execution: screenshot completed', {
               operationId,
@@ -708,7 +933,7 @@ export function createLLMHelper(): LLMHelperInterface {
             });
             return dataUrl;
           } else {
-            throw new Error((response as any)?.error || 'Screenshot failed - no response');
+            throw new Error((responsePayload as any)?.error || 'Screenshot failed - no response');
           }
         } else {
           throw new Error('Browser runtime not available');

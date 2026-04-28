@@ -1,10 +1,13 @@
 // Import types for AI SDK integration
-import { openai } from '@ai-sdk/openai';
+import { createOpenAI } from '@ai-sdk/openai';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { convertToModelMessages, type ModelMessage, stepCountIs, streamText } from 'ai';
 import { availableTools, getToolsForSettings } from './ai-tools';
 import { backgroundLogger } from './debug-logger';
 import type { ExtendedPart, ExtendedToolCallPart, LLMProvider } from './types';
+
+const TOOL_ONLY_FALLBACK_TEXT =
+  'I used browser tools, but the model ended without a final answer. Please review the page before continuing.';
 
 /**
  * LLM Service
@@ -21,7 +24,13 @@ export class LLMService {
 
   updateProvider(config: LLMProvider) {
     if (config.endpoint.includes('api.openai.com')) {
-      this.model = openai(config.model);
+      const openaiProvider = createOpenAI({
+        apiKey: config.apiKey,
+      });
+      this.model =
+        'responses' in openaiProvider && typeof openaiProvider.responses === 'function'
+          ? openaiProvider.responses(config.model)
+          : openaiProvider(config.model);
     } else {
       // Custom provider (LM Studio, etc.)
       const normalizedEndpoint = this.normalizeEndpoint(config.endpoint);
@@ -41,14 +50,16 @@ export class LLMService {
   private convertToUIMessages(messages: any[]): Array<Omit<any, 'id'>> {
     return messages.map((msg) => {
       if (msg.role === 'tool') {
-        // Tool results are handled differently in the AI SDK
+        // AI SDK v6 UI messages no longer support a standalone tool role.
+        // Preserve legacy tool results as assistant tool parts for conversion.
+        const toolName = msg.toolName || msg.name || 'unknown';
         return {
-          role: 'tool' as const,
+          role: 'assistant' as const,
           parts: [
             {
-              type: 'tool-result' as const,
+              type: `tool-${toolName}`,
               toolCallId: msg.tool_call_id,
-              toolName: 'unknown',
+              input: msg.input ?? {},
               output: msg.content,
               state: 'output-available' as const,
             },
@@ -60,7 +71,7 @@ export class LLMService {
       if (msg.parts && Array.isArray(msg.parts)) {
         return {
           role: msg.role as 'user' | 'assistant' | 'system',
-          parts: msg.parts,
+          parts: msg.parts.map((part: any) => this.normalizePartForModelConversion(part)),
         };
       }
 
@@ -78,12 +89,13 @@ export class LLMService {
 
         // Add tool calls as parts
         msg.tool_calls.forEach((toolCall: any) => {
+          const toolName = toolCall.function.name;
           parts.push({
-            type: 'tool-call' as const,
+            type: `tool-${toolName}`,
             toolCallId: toolCall.id,
-            toolName: toolCall.function.name,
+            toolName,
             input: JSON.parse(toolCall.function.arguments),
-            state: 'output-available' as const,
+            state: 'input-available' as const,
             providerExecuted: false,
           });
         });
@@ -110,6 +122,81 @@ export class LLMService {
     });
   }
 
+  private normalizePartForModelConversion(part: any): any {
+    if (!part || typeof part !== 'object') {
+      return part;
+    }
+
+    if (part.type === 'tool-call') {
+      const toolName = part.toolName || 'unknown';
+      const state =
+        part.state || (part.output !== undefined ? 'output-available' : 'input-available');
+      const sdkPart: Record<string, unknown> = {
+        ...part,
+        type: `tool-${toolName}`,
+        toolCallId: part.toolCallId,
+        input: part.input,
+        state,
+      };
+
+      delete sdkPart.toolName;
+
+      return sdkPart;
+    }
+
+    if (part.type === 'tool-result') {
+      const toolName = part.toolName || 'unknown';
+      const isError =
+        part.state === 'output-error' ||
+        part.isError === true ||
+        (part.output &&
+          typeof part.output === 'object' &&
+          'error' in part.output &&
+          !('success' in part.output && (part.output as { success?: boolean }).success === true));
+
+      return {
+        type: `tool-${toolName}`,
+        toolCallId: part.toolCallId,
+        input: part.input ?? {},
+        state: isError ? 'output-error' : 'output-available',
+        ...(isError
+          ? { errorText: this.extractToolErrorText(part.output ?? part.errorText ?? part.error) }
+          : { output: part.output }),
+      };
+    }
+
+    if (
+      typeof part.type === 'string' &&
+      (part.type.startsWith('tool-') || part.type === 'dynamic-tool')
+    ) {
+      return part;
+    }
+
+    return part;
+  }
+
+  private extractToolErrorText(error: unknown): string {
+    if (error instanceof Error) {
+      return error.message;
+    }
+
+    if (typeof error === 'string') {
+      return error;
+    }
+
+    if (error && typeof error === 'object' && 'error' in error) {
+      const nestedError = (error as { error?: unknown }).error;
+      if (typeof nestedError === 'string') {
+        return nestedError;
+      }
+      if (nestedError instanceof Error) {
+        return nestedError.message;
+      }
+    }
+
+    return 'Tool execution failed';
+  }
+
   private normalizeEndpoint(endpoint: string): string {
     // For LM Studio and other OpenAI-compatible APIs, we need to strip the specific endpoint
     // and keep just the base URL for the AI SDK to work with
@@ -131,18 +218,28 @@ export class LLMService {
    */
   async streamMessage(
     messages: any[],
-    onChunk: (textOrUIMessage: string | { role: string; parts: any[]; text?: string }) => void,
-    onComplete: (fullText: string, toolCalls?: any[], toolResults?: any[], uiMessage?: any) => void,
-    onError: (error: string) => void,
+    onChunk: (
+      textOrUIMessage: string | { role: string; parts: any[]; text?: string },
+    ) => void | Promise<void>,
+    onComplete: (
+      fullText: string,
+      toolCalls?: any[],
+      toolResults?: any[],
+      uiMessage?: any,
+    ) => void | Promise<void>,
+    onError: (error: string) => void | Promise<void>,
     enableTools: boolean = false,
     toolSettings?: { toolsEnabled: boolean; screenshotToolEnabled: boolean },
+    targetTabId?: number,
   ): Promise<void> {
     const operationId = `llm-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
     const startTime = Date.now();
 
     try {
       // Get tools based on settings
-      const toolsToUse = toolSettings ? getToolsForSettings(toolSettings) : availableTools;
+      const toolsToUse = toolSettings
+        ? getToolsForSettings(toolSettings, targetTabId)
+        : availableTools;
 
       backgroundLogger.info('LLM streaming operation started', {
         operationId,
@@ -189,7 +286,7 @@ export class LLMService {
             firstMessage: uiMessages[0],
           });
 
-          modelMessages = convertToModelMessages(uiMessages);
+          modelMessages = await convertToModelMessages(uiMessages);
           backgroundLogger.debug('Model message conversion succeeded', { operationId });
         } catch (convertError) {
           backgroundLogger.error('Model message conversion failed', {
@@ -210,11 +307,15 @@ export class LLMService {
 
         for await (const textChunk of result.textStream) {
           fullText += textChunk;
-          onChunk(fullText);
+          await onChunk(fullText);
         }
 
         await result.response;
-        onComplete(fullText, [], []);
+        if (!fullText.trim()) {
+          await onError('Model returned an empty response.');
+          return;
+        }
+        await onComplete(fullText, [], []);
         return;
       }
 
@@ -247,7 +348,7 @@ export class LLMService {
           firstMessage: uiMessages[0],
         });
 
-        modelMessages = convertToModelMessages(uiMessages);
+        modelMessages = await convertToModelMessages(uiMessages, { tools: toolsToUse });
         backgroundLogger.debug('Model message conversion with tools succeeded', { operationId });
       } catch (convertError) {
         backgroundLogger.error('Model message conversion with tools failed', {
@@ -283,9 +384,13 @@ export class LLMService {
       // Stream the full stream with all event types
       for await (const part of result.fullStream) {
         switch (part.type) {
+          case 'start-step':
+            messageParts.push({ type: 'step-start' });
+            break;
+
           case 'text-delta':
             finalText += part.text;
-            onChunk(finalText);
+            await onChunk(finalText);
             break;
 
           case 'tool-call': {
@@ -329,7 +434,7 @@ export class LLMService {
               parts: [...messageParts],
               text: finalText,
             };
-            onChunk(toolCallUIMessage);
+            await onChunk(toolCallUIMessage);
             break;
           }
 
@@ -401,7 +506,7 @@ export class LLMService {
               parts: [...messageParts],
               text: finalText,
             };
-            onChunk(toolResultUIMessage);
+            await onChunk(toolResultUIMessage);
 
             // Log LLM response after each turn (tool call + result cycle) - only new text since last turn
             const newResponseText = finalText.substring(previousResponseLength);
@@ -416,10 +521,80 @@ export class LLMService {
             break;
           }
 
+          case 'tool-error': {
+            const errorText = this.extractToolErrorText(part.error);
+
+            backgroundLogger.error('Tool execution stream error', {
+              operationId,
+              toolCallId: part.toolCallId,
+              toolName: part.toolName,
+              error: errorText,
+            });
+
+            const toolErrorIndex = messageParts.findIndex(
+              (p) =>
+                p.type === 'tool-call' &&
+                (p as ExtendedToolCallPart).toolCallId === part.toolCallId,
+            );
+
+            if (toolErrorIndex >= 0) {
+              const toolPart = messageParts[toolErrorIndex] as ExtendedToolCallPart;
+              toolPart.state = 'output-error';
+              toolPart.errorText = errorText;
+            } else {
+              messageParts.push({
+                type: 'tool-call',
+                toolCallId: part.toolCallId,
+                toolName: part.toolName,
+                input: part.input,
+                state: 'output-error',
+                errorText,
+              });
+            }
+
+            await onChunk({
+              role: 'assistant',
+              parts: [...messageParts],
+              text: finalText,
+            });
+            break;
+          }
+
+          case 'finish-step':
+            backgroundLogger.debug('LLM stream step finished', {
+              operationId,
+              finishReason: part.finishReason,
+              usage: part.usage,
+            });
+            break;
+
+          case 'finish':
+            backgroundLogger.info('LLM stream finish received', {
+              operationId,
+              finishReason: part.finishReason,
+              totalUsage: part.totalUsage,
+            });
+            break;
+
+          case 'abort':
+            backgroundLogger.warn('LLM stream aborted', {
+              operationId,
+              reason: part.reason,
+            });
+            await onError(part.reason ? `Stream aborted: ${part.reason}` : 'Stream aborted');
+            return;
+
           case 'error':
             backgroundLogger.error('Stream error', { error: part });
-            onError('Stream error occurred');
+            await onError('Stream error occurred');
             return;
+
+          default:
+            backgroundLogger.debug('LLM stream part ignored', {
+              operationId,
+              partType: (part as { type?: string }).type,
+            });
+            break;
         }
       }
 
@@ -432,13 +607,40 @@ export class LLMService {
         });
       }
 
+      const toolPartCount = messageParts.filter((p) => p.type === 'tool-call').length;
+
+      if (!finalText.trim() && toolPartCount === 0) {
+        const emptyResponseMessage = 'Model returned an empty response.';
+        backgroundLogger.warn('LLM stream ended without content or tool parts', {
+          operationId,
+          duration: Date.now() - startTime,
+          enableTools,
+          toolCount: Object.keys(toolsToUse).length,
+        });
+        await onError(emptyResponseMessage);
+        return;
+      }
+
+      if (!finalText.trim() && messageParts.length > 0) {
+        finalText = TOOL_ONLY_FALLBACK_TEXT;
+        messageParts.push({
+          type: 'text',
+          text: TOOL_ONLY_FALLBACK_TEXT,
+        });
+        backgroundLogger.warn('LLM stream ended after tool use without final text', {
+          operationId,
+          duration: Date.now() - startTime,
+          toolParts: toolPartCount,
+        });
+      }
+
       const duration = Date.now() - startTime;
       backgroundLogger.info('LLM streaming operation completed', {
         operationId,
         duration,
         textLength: finalText.length,
         partsCount: messageParts.length,
-        toolCalls: messageParts.filter((p) => p.type === 'tool-call').length,
+        toolCalls: toolPartCount,
       });
 
       // Create a UI message structure
@@ -447,7 +649,7 @@ export class LLMService {
         parts: messageParts,
       };
 
-      onComplete(finalText, [], [], uiMessage);
+      await onComplete(finalText, [], [], uiMessage);
     } catch (error) {
       const duration = Date.now() - startTime;
       backgroundLogger.error('LLM streaming operation failed', {
@@ -457,7 +659,7 @@ export class LLMService {
         enableTools,
         messageCount: messages?.length,
       });
-      onError(error instanceof Error ? error.message : 'Unknown streaming error');
+      await onError(error instanceof Error ? error.message : 'Unknown streaming error');
     }
   }
 

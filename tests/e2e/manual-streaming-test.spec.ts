@@ -21,8 +21,8 @@ test.describe('Manual Streaming Test', () => {
     consoleLogs,
   }) => {
     test.skip(
-      process.env.CI === 'true',
-      'This test requires manual LLM setup and is skipped in CI',
+      process.env.RUN_LIVE_LLM_E2E !== '1',
+      'Set RUN_LIVE_LLM_E2E=1 with a local LLM endpoint to run this diagnostic.',
     );
     // Create results directory if it doesn't exist
     if (!fs.existsSync('test-results')) {

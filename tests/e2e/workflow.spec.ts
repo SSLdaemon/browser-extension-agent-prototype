@@ -21,7 +21,7 @@ test.describe('Complete User Workflow', () => {
     await sidepanelPage.goto(`chrome-extension://${extensionId}/sidepanel.html`);
 
     // Verify UI is ready
-    await expect(sidepanelPage.locator('h1')).toContainText('LLM Chat');
+    await expect(sidepanelPage.locator('h1')).toContainText('Browser Agent');
     await expect(sidepanelPage.locator('#message-input')).toBeVisible();
     await expect(sidepanelPage.locator('#send-btn')).toBeVisible();
 
@@ -146,13 +146,13 @@ test.describe('Complete User Workflow', () => {
     await sidepanelPage.goto(`chrome-extension://${extensionId}/sidepanel.html`);
 
     // Verify sidepanel UI is ready
-    await expect(sidepanelPage.locator('h1')).toContainText('LLM Chat');
+    await expect(sidepanelPage.locator('h1')).toContainText('Browser Agent');
     await expect(sidepanelPage.locator('#clear-btn')).toBeVisible();
 
     // Step 2: Test clear chat button visibility and functionality
     const clearBtn = sidepanelPage.locator('#clear-btn');
     await expect(clearBtn).toBeVisible();
-    await expect(clearBtn).toHaveAttribute('title', 'Clear Chat');
+    await expect(clearBtn).toHaveAttribute('title', 'Clear conversation');
 
     // Initially should show welcome message
     const welcomeMessage = sidepanelPage.locator('.welcome-message').first();
@@ -165,7 +165,7 @@ test.describe('Complete User Workflow', () => {
 
     // Step 4: Test manual tool interface is present
     await expect(sidepanelPage.locator('.manual-tool-interface')).toBeVisible();
-    await expect(sidepanelPage.locator('.tool-header h4')).toContainText('Manual Tool Testing');
+    await expect(sidepanelPage.locator('.tool-header h4')).toContainText('Manual Tools');
 
     // Step 5: Test tool selector is present and functional
     const toolSelect = sidepanelPage.locator('.tool-select');

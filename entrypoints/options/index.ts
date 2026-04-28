@@ -1,5 +1,6 @@
 import browser from 'webextension-polyfill';
 import { DEFAULT_TRUNCATION_LIMIT } from '~/utils/constants';
+import { getScreenshotVisionSupport } from '~/utils/provider-capabilities';
 import type { ExtensionSettings, MessageFromSidebar, MessageToSidebar } from '~/utils/types';
 import { DEFAULT_PROVIDERS, isExtensionSettings } from '~/utils/types';
 
@@ -12,9 +13,10 @@ class SettingsManager {
   }
 
   private async init() {
-    await this.loadSettings();
     this.populateProviderSelect();
+    await this.loadSettings();
     this.setupEventListeners();
+    this.updateScreenshotVisionSupport();
   }
 
   private async loadSettings() {
@@ -82,6 +84,8 @@ class SettingsManager {
       this.currentSettings.screenshotToolEnabled || false;
     (document.getElementById('truncation-limit-input') as HTMLInputElement).value =
       this.currentSettings.truncationLimit?.toString() || DEFAULT_TRUNCATION_LIMIT.toString();
+
+    this.updateScreenshotVisionSupport();
   }
 
   private setupEventListeners() {
@@ -102,12 +106,19 @@ class SettingsManager {
         endpointInput.value = provider.endpoint;
         modelInput.value = provider.model;
       }
+      this.updateScreenshotVisionSupport();
       this.autoSave();
     });
 
     // Auto-save on input changes
-    endpointInput.addEventListener('input', () => this.autoSave());
-    modelInput.addEventListener('input', () => this.autoSave());
+    endpointInput.addEventListener('input', () => {
+      this.updateScreenshotVisionSupport();
+      this.autoSave();
+    });
+    modelInput.addEventListener('input', () => {
+      this.updateScreenshotVisionSupport();
+      this.autoSave();
+    });
     apiKeyInput.addEventListener('input', () => this.autoSave());
     truncationLimitInput.addEventListener('input', () => this.autoSave());
 
@@ -123,6 +134,23 @@ class SettingsManager {
 
     testButton.addEventListener('click', () => this.testConnection());
     clearHistoryButton.addEventListener('click', () => this.clearHistory());
+  }
+
+  private updateScreenshotVisionSupport() {
+    const supportElement = document.getElementById(
+      'screenshot-vision-support',
+    ) as HTMLParagraphElement | null;
+
+    if (!supportElement) {
+      return;
+    }
+
+    const endpoint = (document.getElementById('endpoint-input') as HTMLInputElement).value;
+    const model = (document.getElementById('model-input') as HTMLInputElement).value;
+    const support = getScreenshotVisionSupport({ endpoint, model });
+
+    supportElement.textContent = `${support.title}. ${support.message}`;
+    supportElement.className = `help-text screenshot-vision-status ${support.level}`;
   }
 
   private autoSave() {
